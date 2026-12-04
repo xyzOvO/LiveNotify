@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""抖音链路体检脚本（与 Kotlin 版 DouyinParser 逻辑一致）。
+"""抖音链路体检脚本（与 Kotlin 版 DouyinParser 逻辑对齐：短空壳判解析失败、保留上次
+状态；只有房间内 status=4 或明确 404 页才判未开播）。
 
 用途：
   1) 验证 webcast 移动端落地页还能不能拿到直播间数据；
@@ -75,11 +76,7 @@ def parse(html: str, fallback_rid: str):
         default=-1,
     )
     if anchor < 0:
-        if len(html) < 40000:
-            # 空壳页：房间号无效或当前没有数据，App 侧按「未开播」处理
-            return {"ok": True, "status": 4, "nickname": "", "title": "", "shell": True,
-                    "web_rid": fallback_rid, "create_time": 0}
-        return {"ok": False, "error": "未找到房间数据（页面结构可能已变更）"}
+        return diagnose(html, fallback_rid)
 
     win = text[anchor:anchor + 6000]
     status = find_long(win, "status")
@@ -96,6 +93,21 @@ def parse(html: str, fallback_rid: str):
         "create_time": find_long(win, "createTime") or 0,
         "shell": False,
     }
+
+
+def diagnose(html: str, fallback_rid: str):
+    """与 Kotlin DouyinParser.diagnose 对齐：没有 room 锚点时的保守判定。"""
+    lowered = html.lower()
+    if len(html) < 120000 and ("verify_center" in lowered or "captcha" in lowered
+                               or "滑块" in html or "验证码" in html):
+        return {"ok": False, "error": "触发抖音风控，建议在设置页填写 Cookie"}
+    if len(html) < 4000 and ("不存在" in html or "404" in html or "notfound" in lowered):
+        return {"ok": True, "status": 4, "nickname": "", "title": "", "web_rid": fallback_rid,
+                "create_time": 0, "notFound": True}
+    # 短空壳只说明本次没读到房间状态，不能改写成「已下播」；保留上次检测结果
+    if len(html) < 40000:
+        return {"ok": False, "error": "未返回房间状态，已保留上次检测结果"}
+    return {"ok": False, "error": "未找到房间数据（页面结构可能已变更）"}
 
 
 # ── 离线自检 ────────────────────────────────────────────────────────────
@@ -117,8 +129,10 @@ def self_test() -> int:
          lambda r: r["ok"] and r["status"] == 2 and r["nickname"] == "测试主播"),
         ("未开播", page(4),
          lambda r: r["ok"] and r["status"] == 4 and r["nickname"] == "测试主播"),
-        ("空壳页按未开播处理", '<html><title>抖音</title></html>',
-         lambda r: r["ok"] and r["status"] == 4),
+        ("短空壳页判解析失败", '<html><title>抖音</title></html>',
+         lambda r: not r["ok"] and "未返回房间状态" in r["error"]),
+        ("明确404页判未开播", '<html>该直播间不存在 404</html>',
+         lambda r: r["ok"] and r["status"] == 4 and r.get("notFound")),
         ("空响应报错", "", lambda r: not r["ok"]),
     ]
     failed = 0
@@ -151,8 +165,8 @@ def main() -> int:
             print("  FAIL %s" % r["error"])
             bad += 1
             continue
-        if r.get("shell"):
-            print("  空壳页：该房间号当前没有数据（按未开播处理），页面 %d 字节" % len(html))
+        if r.get("notFound"):
+            print("  明确的 404 页：房间不存在，按未开播处理，页面 %d 字节" % len(html))
             continue
         print("  %s | %s | %s | createTime=%s | web_rid=%s | 页面 %d 字节"
               % ("直播中" if r["live"] else "未开播", r["nickname"], r["title"],

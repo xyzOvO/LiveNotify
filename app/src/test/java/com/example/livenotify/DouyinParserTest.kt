@@ -82,4 +82,15 @@ class DouyinParserTest {
     @Test fun `空响应返回 null`() {
         assertNull(DouyinParser.parseReflow("", "1"))
     }
+
+    @Test fun `短壳页明确不存在文案才判notFound`() {
+        // B02：Missing 语义收敛为「明确不存在」。只有短壳页(<4000)+明确文案
+        // 才给 notFound=true；纯 HTTP 404 不走这里（平台层改判 Failed(retryable)）。
+        val shell = "<html><body>该直播间不存在</body></html>"
+        val p = DouyinParser.parseReflow(shell, "629458933")
+        assertNotNull(p)
+        assertTrue(p!!.notFound)
+        // 明确不存在的房间不带 http404 信号，不会被上层当成「可重试失败」
+        org.junit.Assert.assertFalse(p.http404)
+    }
 }

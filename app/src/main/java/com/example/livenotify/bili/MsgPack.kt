@@ -16,8 +16,13 @@ object MsgPack {
     /** 解析一段完整的 MessagePack 数据，返回 Map / List / 基础类型 */
     fun decode(bytes: ByteArray): Any? = Reader(bytes).readValue()
 
+    /** 最大嵌套深度：超过就拒绝，避免深嵌套数据把调用栈打爆（StackOverflow） */
+    private const val MAX_DEPTH = 64
+
     private class Reader(private val b: ByteArray) {
         private var pos = 0
+        /** 当前递归深度，readValue 进入时 +1、退出时 -1；超过 [MAX_DEPTH] 直接拒绝 */
+        private var depth = 0
 
         private fun need(n: Int) {
             if (pos + n > b.size) throw IllegalArgumentException("数据不完整：需要 $n 字节，剩余 ${b.size - pos}")
@@ -98,6 +103,16 @@ object MsgPack {
         }
 
         fun readValue(): Any? {
+            if (depth > MAX_DEPTH) throw IllegalArgumentException("嵌套层级超过 $MAX_DEPTH")
+            depth++
+            try {
+                return readValueInner()
+            } finally {
+                depth--
+            }
+        }
+
+        private fun readValueInner(): Any? {
             val code = u8()
             return when {
                 code <= 0x7f -> code.toLong()                                   // positive fixint

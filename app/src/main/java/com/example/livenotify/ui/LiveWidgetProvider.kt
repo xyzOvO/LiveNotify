@@ -19,6 +19,13 @@ class LiveWidgetProvider : AppWidgetProvider() {
         WidgetUpdater.requestRefresh(context)
     }
 
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        super.onDeleted(context, appWidgetIds)
+        // 删组件（尤其删光）必须让 WidgetUpdater 丢掉渲染缓存，
+        // 否则进程未退时重新添加会命中旧快照，新组件停在静态 initialLayout。
+        WidgetUpdater.onWidgetsDeleted()
+    }
+
     override fun onAppWidgetOptionsChanged(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -26,7 +33,8 @@ class LiveWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle?,
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
-        // 用户横竖拖动改尺寸后重新按新尺寸选布局；force 绕过判重（数据没变的 10min 窗口内也要重绘）
+        // 尺寸变化后重绘列表（当前只用可滚动 ListView，不再按尺寸切换布局）；
+        // force 绕过判重（数据没变的 10min 窗口内也要重绘）
         WidgetUpdater.requestRefresh(context, force = true)
     }
 

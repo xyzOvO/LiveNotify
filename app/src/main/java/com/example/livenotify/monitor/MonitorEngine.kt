@@ -67,6 +67,21 @@ class MonitorEngine(
         private set
 
     /**
+     * 上一轮「实际发起尝试」的时刻（本轮开始时刻），每次 runOnce 出口都会推进。
+     *
+     * 和 [lastRunAt] 的区别：lastRunAt 只在真正做了检测时更新，供 UI 显示「最近检测时间」；
+     * 本字段连 skip（仅 Wi-Fi / 无网络）和空列表也算一次尝试，供轮询循环判断网络唤醒
+     * 是否已被消费。若 skip 不推进它，lastWakeAt > lastAttemptAt 会恒真，
+     * 循环退化成没有 delay 的快循环。
+     *
+     * 用「本轮开始时刻」而不是结束时刻：网络恢复发生在检测途中时，这次唤醒还没被
+     * 本轮用上，结束后仍应立刻补跑一次，不能被结束时刻覆盖掉。
+     */
+    @Volatile
+    var lastAttemptAt: Long = 0L
+        private set
+
+    /**
      * 上一轮被跳过的原因；界面据此说「等待网络」而不是「最近检测」。
      * 用 StateFlow 而不是普通字段：后台轮询在服务里跑，主页要能跟着改口。
      */
@@ -101,6 +116,9 @@ class MonitorEngine(
         com.example.livenotify.platform.DouyinPlatform.cookie = cfg.douyinCookie
 
         val dao = db.streamerDao()
+        // 任何出口（skip / 空列表 / 正常完成）都算一次尝试，推进它供网络唤醒判定消费。
+        // lastRunAt 保持只在真实检测时更新，UI 语义不变。
+        lastAttemptAt = now
         // 主动清理过期待补发：监控关很久、主播被停用/删除时，那条待办不会再经过
         // 每轮的 PendingNotify.check() 懒判定，会一直挂在库里让诊断页显示旧值。
         val swept = dao.clearExpiredPending(now - PendingNotify.MAX_AGE_MS, now)
@@ -187,12 +205,50 @@ class MonitorEngine(
                     }
 
                     is Outcome.Missing -> {
-                        // 主播注销 / 房间删除：明确标记，不再推送，保留条目等待用户处理
+                        // 主播注销 / 房间删除：明确标记，不再推送，保留条目等待用户处理。
+                        // 平台层已把 Missing 语义收敛为「明确不存在」（抖音纯 HTTP 404 改判
+                        // Failed(retryable)），这里可以安全收口；但只在上一状态在播时收，
+                        // 避免误改下播时刻 / 误撤通知。
+                        val shouldClose = NotificationPolicy.shouldCloseOnMissing(
+                            beforeIsLive = s.isLive,
+                            platformMissingConfirmed = true
+                        )
+                        if (shouldClose) {
+                            // 复用下播收口：openSession + close，写 endAtMs=now；失败只记日志
+                            try {
+                                withContext(NonCancellable) {
+                                    closeOpenSession(
+                                        platformId = s.platformId,
+                                        anchorId = s.anchorId,
+                                        now = now,
+                                        snapshotTitle = s.title,
+                                        event = SessionEvent.CLOSE
+                                    )
+                                }
+                            } catch (t: Throwable) {
+                                Log.e(TAG, "close session on missing failed for id=${s.id}", t)
+                            }
+                            // 确认不再播：按统一口径撤掉上一场开播通知
+                            if (NotificationPolicy.shouldCancelLiveNotification(
+                                    wasLive = s.isLive,
+                                    confirmedLive = false,
+                                    lastNotifiedSeed = s.lastNotifiedLiveStart
+                                )
+                            ) {
+                                NotificationHelper.cancelLiveNotification(
+                                    context, s.id, s.lastNotifiedLiveStart
+                                )
+                            }
+                        }
                         updates.add(
                             s.copy(
                                 missing = true,
                                 isLive = false,
                                 liveStreak = 0,
+                                // 收口的同时清本场开播时刻、补记下播时刻，
+                                // 否则孤立会话 endAtMs=0 永远不会被历史清理删掉
+                                liveStartAt = if (shouldClose) 0L else s.liveStartAt,
+                                lastLiveEndAt = if (shouldClose) now else s.lastLiveEndAt,
                                 pendingNotifySession = 0L,
                                 pendingNotifySince = 0L,
                                 lastCheckedAt = now,
@@ -404,6 +460,29 @@ class MonitorEngine(
     }
 
     /**
+     * 收口某主播当前进行中的会话（openSession + close），供下播 / 换场 / Missing 复用。
+     *
+     * @param event CLOSE=下播或 Missing 收口；SWITCH=换场（此时快照已是下一场，标题不能回填）
+     */
+    private suspend fun closeOpenSession(
+        platformId: String,
+        anchorId: String,
+        now: Long,
+        snapshotTitle: String,
+        event: SessionEvent
+    ) {
+        db.liveSessionDao().openSession(platformId, anchorId)?.let { cur ->
+            // 标题必须用会话自己记录的那份：换场时 after.title 已是下一场的标题，
+            // 直接写会把上一场的历史标题覆盖掉（前一场标题消失）
+            db.liveSessionDao().close(
+                cur.id,
+                now,
+                closingSessionTitle(cur.title, snapshotTitle, event)
+            )
+        }
+    }
+
+    /**
      * 把本轮的开播状态变化写进历史会话表。
      *
      * @param before 检测前的主播状态（旧快照）
@@ -421,17 +500,15 @@ class MonitorEngine(
         val now = after.lastCheckedAt
         val event = sessionEvent(before, after.isLive, sessionKey)
 
-        // 下播 / 换场：先收口进行中的会话
+        // 下播 / 换场：先收口进行中的会话（复用 Missing 分支同一段逻辑）
         if (event == SessionEvent.CLOSE || event == SessionEvent.SWITCH) {
-            sdao.openSession(before.platformId, before.anchorId)?.let { cur ->
-                // 标题必须用会话自己记录的那份：换场时 after.title 已是下一场的标题，
-                // 直接写会把上一场的历史标题覆盖掉（前一场标题消失）
-                sdao.close(
-                    cur.id,
-                    now,
-                    closingSessionTitle(cur.title, after.title, event)
-                )
-            }
+            closeOpenSession(
+                platformId = before.platformId,
+                anchorId = before.anchorId,
+                now = now,
+                snapshotTitle = after.title,
+                event = event
+            )
         }
 
         if (event == SessionEvent.OPEN || event == SessionEvent.SWITCH) {

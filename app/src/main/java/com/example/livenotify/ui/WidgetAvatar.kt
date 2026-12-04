@@ -27,6 +27,13 @@ internal object WidgetAvatar {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
+    /** 只查内存缓存，不触发下载。Factory 同步阶段用它，避免阻塞 launcher 回调线程 */
+    fun peek(url: String?, dark: Boolean): Bitmap? {
+        if (url.isNullOrBlank()) return null
+        val key = if (dark) "d|$url" else "l|$url"
+        return cache.get(key)
+    }
+
     fun get(url: String?, dark: Boolean): Bitmap? {
         if (url.isNullOrBlank()) return null
         val key = if (dark) "d|$url" else "l|$url"

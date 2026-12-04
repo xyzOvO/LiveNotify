@@ -4,6 +4,7 @@ import com.example.livenotify.data.Settings
 import com.example.livenotify.data.StreamerEntity
 import com.example.livenotify.util.BackupFormat
 import com.example.livenotify.util.BackupFormat.BadBackup
+import com.example.livenotify.util.MiniJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -166,6 +167,52 @@ class BackupFormatTest {
         assertEquals(1, preview.add)
         assertEquals(1, preview.skip)
         assertEquals(1, preview.invalid)
+    }
+
+    @Test
+    fun `超过 2MB 的备份文本被拒绝`() {
+        val tooLarge = "x".repeat(BackupFormat.MAX_BACKUP_TEXT_LENGTH + 1)
+        try {
+            BackupFormat.decode(tooLarge)
+            fail("超长备份应当被拒绝")
+        } catch (e: BadBackup) {
+            assertTrue(e.message!!.contains("2MB"))
+        }
+    }
+
+    @Test
+    fun `超过上限的主播数量被拒绝`() {
+        val entries = (0..BackupFormat.MAX_ENTRIES).joinToString(",") {
+            """{"platformId":"bilibili","anchorId":"a$it"}"""
+        }
+        val json = """{"app":"LiveNotify","version":2,"streamers":[$entries]}"""
+        try {
+            BackupFormat.decode(json)
+            fail("超过 ${BackupFormat.MAX_ENTRIES} 个主播应当被拒绝")
+        } catch (e: BadBackup) {
+            assertTrue(e.message!!.contains("主播数量"))
+        }
+    }
+
+    @Test
+    fun `恰好上限的主播数量仍可导入`() {
+        val entries = (0 until BackupFormat.MAX_ENTRIES).joinToString(",") {
+            """{"platformId":"bilibili","anchorId":"a$it"}"""
+        }
+        val json = """{"app":"LiveNotify","version":2,"streamers":[$entries]}"""
+        val d = BackupFormat.decode(json)
+        assertEquals(BackupFormat.MAX_ENTRIES, d.entries.size)
+    }
+
+    @Test
+    fun `深嵌套 JSON 被拒绝而不是栈溢出`() {
+        val deep = "{".repeat(MiniJson.MAX_DEPTH + 4) + "}" .repeat(MiniJson.MAX_DEPTH + 4)
+        try {
+            BackupFormat.decode(deep)
+            fail("深嵌套 JSON 应当被拒绝")
+        } catch (e: BadBackup) {
+            assertTrue(e.message!!.isNotBlank())
+        }
     }
 
     @Test

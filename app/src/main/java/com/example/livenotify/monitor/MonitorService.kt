@@ -89,14 +89,18 @@ class MonitorService : Service() {
      * 可打断等待：要么等满 [waitMs]，要么被网络恢复信号提前唤醒。
      *
      * 除了正常的 delay 场景，还兜住一个竞争窗口：若 onAvailable 发生在上一轮 runOnce
-     * 结束、本轮信号建立之前（此时没有等待者可通知），用 lastWakeAt > lastRunAt 判断
+     * 结束、本轮信号建立之前（此时没有等待者可通知），用「唤醒晚于上一轮尝试时刻」判断
      * 「上次检测之后网络恢复过」，直接跳过等待立刻重跑，不把这个唤醒丢掉。
+     *
+     * 判定抽在 [NetworkWake.shouldSkipWait] 纯函数里：比的是 lastAttemptAt（每轮开头都推进）
+     * 而不是 lastRunAt（只有真实检测才推进）。若用后者，skip 分支不推进会让唤醒永远
+     * 消费不掉，循环退化成没有 delay 的快循环。
      */
     private suspend fun waitOrWake(waitMs: Long) {
         val signal = CompletableDeferred<Unit>()
         wakeSignal = signal
-        val lastRun = com.example.livenotify.Graph.engine.lastRunAt
-        if (lastWakeAt > lastRun && lastWakeAt > 0L) {
+        val lastAttempt = com.example.livenotify.Graph.engine.lastAttemptAt
+        if (NetworkWake.shouldSkipWait(lastWakeAt, lastAttempt)) {
             wakeSignal = null
             return
         }

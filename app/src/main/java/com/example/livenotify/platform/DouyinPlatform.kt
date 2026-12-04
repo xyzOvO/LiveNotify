@@ -163,6 +163,9 @@ object DouyinPlatform : LivePlatform {
         }
 
         return when {
+            // 纯 HTTP 404 只算「本次抓取失败（可重试）」：落地页只认移动端 UA，
+            // PC UA / 临时故障也会 404，不能当「直播间注销」判 Missing。
+            parsed.http404 -> Outcome.Failed(rid, "抖音页面返回 404，可能需重试或换 Cookie", true)
             parsed.notFound -> Outcome.Missing(rid, "直播间不存在或已注销")
             parsed.status != STATUS_LIVE && parsed.status != STATUS_OFF ->
                 Outcome.Failed(rid, "抖音返回未知的直播间状态 ${parsed.status}", false)
@@ -195,7 +198,9 @@ object DouyinPlatform : LivePlatform {
             throw ce
         } catch (t: Throwable) {
             val msg = t.message ?: ""
-            if (msg.contains("404")) return DouyinParser.Parsed(rid, "", "", STATUS_OFF, null, 0L, notFound = true)
+            if (msg.contains("404")) {
+                return DouyinParser.Parsed(rid, "", "", STATUS_OFF, null, 0L, http404 = true)
+            }
             return null
         }
         return DouyinParser.parseReflow(html, rid)

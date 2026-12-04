@@ -2,17 +2,24 @@ package com.example.livenotify.bili
 
 import android.util.Log
 import com.example.livenotify.net.RateLimiter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.Buffer
 import org.json.JSONObject
 import java.io.IOException
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 /**
  * B 站主播 / 用户数据接口（第三方公开数据服务，只读）。
@@ -75,6 +82,80 @@ object BiliStatsApi {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
     private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+
+    /**
+     * 统计接口（尤其分析结果）可能比主监控大：历史场次多时结果明显更大，
+     * 这里给到 16MB，比主监控的 2MB 宽松；只为挡住异常无限响应，不误伤正常数据。
+     */
+    internal const val MAX_BODY_BYTES: Long = 16L * 1024 * 1024
+    private val UTF_8: java.nio.charset.Charset = StandardCharsets.UTF_8
+
+    /**
+     * 照搬 net/Http.kt：execute() 是阻塞调用，协程取消不会自动打断它。
+     * 用 invokeOnCompletion 把 Call 与当前协程绑定——analysisJob.cancel() 时
+     * Call 会被立刻 cancel，不必等 readTimeout(30s)/callTimeout(60s)。
+     * 与 Http.kt 主监控的取消策略相互独立，互不影响。
+     */
+    private suspend fun <T> Call.runCancellable(block: (Response) -> T): T {
+        val job = coroutineContext[Job]
+        val handle = job?.invokeOnCompletion { if (job.isCancelled) cancel() }
+        try {
+            return execute().use(block)
+        } catch (t: Throwable) {
+            // Call.cancel() 会让 execute() 抛 IOException；若协程已取消，转成
+            // CancellationException，让取消沿调用链穿透（不被当成失败响应去换域重试）。
+            if (job?.isCancelled == true) throw CancellationException("请求已取消", t)
+            throw t
+        } finally {
+            handle?.dispose()
+        }
+    }
+
+    // ── 响应读取（含大小上限，纯函数便于单测） ──────────────────────────
+
+    /** 纯函数：声明的 Content-Length 是否超限（-1 表示未知，不算超限） */
+    internal fun declaredTooLarge(contentLength: Long, maxBytes: Long = MAX_BODY_BYTES): Boolean =
+        contentLength > maxBytes
+
+    /** 纯函数：流式累计字节数是否超过上限 */
+    internal fun totalTooLarge(total: Long, maxBytes: Long = MAX_BODY_BYTES): Boolean =
+        total > maxBytes
+
+    /**
+     * 读响应体：先看 Content-Length，再流式计数，超限立即抛异常。
+     * 抽成纯函数（不依赖 Android/JVM 网络实现），便于 JVM 单测。
+     */
+    internal fun readBodyString(resp: Response, maxBytes: Long = MAX_BODY_BYTES): String {
+        val body = resp.body ?: throw BiliApiException("空响应", retryable = true)
+        if (declaredTooLarge(body.contentLength(), maxBytes)) throw BiliApiException("响应过大", retryable = true)
+        body.source().use { source ->
+            val buf = Buffer()
+            var total = 0L
+            while (total <= maxBytes) {
+                val read = source.read(buf, maxBytes + 1 - total)
+                if (read <= 0L) break
+                total += read
+            }
+            if (totalTooLarge(total, maxBytes)) throw BiliApiException("响应过大", retryable = true)
+            return buf.readString(UTF_8)
+        }
+    }
+
+    internal fun readBodyBytes(resp: Response, maxBytes: Long = MAX_BODY_BYTES): ByteArray {
+        val body = resp.body ?: throw BiliApiException("空响应", retryable = true)
+        if (declaredTooLarge(body.contentLength(), maxBytes)) throw BiliApiException("结果过大", retryable = true)
+        body.source().use { source ->
+            val buf = Buffer()
+            var total = 0L
+            while (total <= maxBytes) {
+                val read = source.read(buf, maxBytes + 1 - total)
+                if (read <= 0L) break
+                total += read
+            }
+            if (totalTooLarge(total, maxBytes)) throw BiliApiException("结果过大", retryable = true)
+            return buf.readByteArray()
+        }
+    }
 
     // ── 对外接口 ────────────────────────────────────────────────────────
 
@@ -417,17 +498,22 @@ object BiliStatsApi {
                 .header("Accept-Language", "zh-CN,zh;q=0.9")
                 .build()
             try {
-                slowClient.newCall(req).execute().use { resp ->
+                slowClient.newCall(req).runCancellable { resp ->
                     if (!resp.isSuccessful) {
                         throw BiliApiException(
-                            httpError(resp.code, resp.body?.string()),
+                            httpError(resp.code, runCatching { readBodyString(resp) }.getOrNull()),
                             retryable = resp.code >= 500 || resp.code == 429
                         )
                     }
-                    resp.body?.string() ?: throw BiliApiException("空响应", retryable = true)
+                    readBodyString(resp)
                 }
             } catch (e: BiliApiException) {
                 throw e
+            } catch (ce: CancellationException) {
+                // 协程取消穿透：Call.cancel() 后的 IOException 已被 runCancellable
+                // 转成 CancellationException，不能再被当成网络失败换域重试，
+                // 否则 cancelAnalysis 后服务端会继续收到下一个节点的请求。
+                throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "GET $url failed: ${t.message}")
                 throw BiliApiException("网络请求失败，请稍后重试", retryable = true)
@@ -444,17 +530,19 @@ object BiliStatsApi {
                 .post(body.toRequestBody(JSON_TYPE))
                 .build()
             try {
-                slowClient.newCall(req).execute().use { resp ->
+                slowClient.newCall(req).runCancellable { resp ->
                     if (!resp.isSuccessful) {
                         throw BiliApiException(
-                            httpError(resp.code, resp.body?.string()),
+                            httpError(resp.code, runCatching { readBodyString(resp) }.getOrNull()),
                             retryable = resp.code >= 500 || resp.code == 429
                         )
                     }
-                    resp.body?.string() ?: throw BiliApiException("空响应", retryable = true)
+                    readBodyString(resp)
                 }
             } catch (e: BiliApiException) {
                 throw e
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "POST $url failed: ${t.message}")
                 throw BiliApiException("网络请求失败，请稍后重试", retryable = true)
@@ -470,17 +558,19 @@ object BiliStatsApi {
                 .header("Accept", "application/x-msgpack")
                 .build()
             try {
-                slowClient.newCall(req).execute().use { resp ->
+                slowClient.newCall(req).runCancellable { resp ->
                     if (!resp.isSuccessful) {
                         throw BiliApiException(
                             httpError(resp.code, null),
                             retryable = resp.code >= 500 || resp.code == 429
                         )
                     }
-                    resp.body?.bytes() ?: throw BiliApiException("空响应", retryable = true)
+                    readBodyBytes(resp)
                 }
             } catch (e: BiliApiException) {
                 throw e
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "GET(bytes) $url failed: ${t.message}")
                 throw BiliApiException("结果下载失败，请稍后重试", retryable = true)

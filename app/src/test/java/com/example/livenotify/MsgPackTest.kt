@@ -138,6 +138,32 @@ class MsgPackTest {
         assertEquals(300, r.areas[0].count)
     }
 
+    @Test
+    fun `嵌套深度正好等于上限时正常解析`() {
+        // 64 层 fixarray(0x91) 嵌套 + 末尾 nil(0xC0)，最深一次 readValue 的 depth=64
+        val data = ByteArray(64 + 1) { if (it < 64) 0x91.toByte() else 0xC0.toByte() }
+        var v: Any? = MsgPack.decode(data)
+        repeat(64) {
+            assertTrue("第 $it 层应是单元素数组", v is List<*>)
+            v = (v as List<*>).singleOrNull()
+        }
+        assertEquals(null, v)
+    }
+
+    @Test
+    fun `嵌套深度超过上限时抛异常而非 StackOverflow`() {
+        // 65 层 fixarray 嵌套 + 末尾 nil，最深一次 readValue 的 depth=65 > MAX_DEPTH(64)
+        val data = ByteArray(65 + 1) { if (it < 65) 0x91.toByte() else 0xC0.toByte() }
+        var thrown = false
+        try {
+            MsgPack.decode(data)
+        } catch (t: IllegalArgumentException) {
+            thrown = true
+            assertTrue(t.message!!.contains("64"))
+        }
+        assertTrue("超过嵌套上限必须抛 IllegalArgumentException", thrown)
+    }
+
     companion object {
         /** 合成样本：结构与真实响应一致，内容为虚构 */
         private const val ANALYSIS_HEX =

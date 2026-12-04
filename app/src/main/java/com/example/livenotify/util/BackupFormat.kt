@@ -20,6 +20,10 @@ object BackupFormat {
     // v2：Entry 增加 group（分组名）。v1 备份缺该字段时解码为空串，向下兼容。
     const val VERSION = 2
     const val MIME = "application/json"
+    /** 与 BackupLimits.MAX_BACKUP_BYTES 同口径：2 MiB 文本上限 */
+    const val MAX_BACKUP_TEXT_LENGTH = 2 * 1024 * 1024
+    /** 单个主播 1KB 的预算，按 2MB 上限推到 10,000 条；正常备份远小于此 */
+    const val MAX_ENTRIES = 10_000
 
     data class Entry(
         val platformId: String,
@@ -162,6 +166,9 @@ object BackupFormat {
      * 文件来源不可信，先验 app 标记与版本，防止把别的应用的 JSON 当成备份。
      */
     fun decode(text: String): Data {
+        if (text.length > MAX_BACKUP_TEXT_LENGTH) {
+            throw BadBackup("备份文件超过 2MB，无法导入")
+        }
         val root = try {
             MiniJson.parse(text)
         } catch (t: Throwable) {
@@ -175,6 +182,9 @@ object BackupFormat {
             throw BadBackup("备份版本 v$version 不兼容（当前支持 v$VERSION）")
         }
         val arr = root["streamers"] as? List<*> ?: emptyList<Any?>()
+        if (arr.size > MAX_ENTRIES) {
+            throw BadBackup("备份主播数量超过 $MAX_ENTRIES，无法导入")
+        }
         val seen = HashSet<String>()
         val entries = ArrayList<Entry>()
         for (raw in arr) {

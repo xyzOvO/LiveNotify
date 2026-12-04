@@ -2,6 +2,7 @@ package com.example.livenotify
 
 import com.example.livenotify.monitor.NotificationPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,15 +82,43 @@ class NotificationPolicyTest {
             )
         )
         // 本来就没在播：不撤
-        org.junit.Assert.assertFalse(
+        assertFalse(
             NotificationPolicy.shouldCancelLiveNotification(
                 wasLive = false, confirmedLive = false, lastNotifiedSeed = 1_700_000_000L
             )
         )
         // 从没发过通知（种子为 0）：没有可撤的，不撤
-        org.junit.Assert.assertFalse(
+        assertFalse(
             NotificationPolicy.shouldCancelLiveNotification(
                 wasLive = true, confirmedLive = false, lastNotifiedSeed = 0L
+            )
+        )
+    }
+
+    @Test
+    fun `Missing收口只在上一状态在播且平台明确确认时发生`() {
+        // B02 回归：斗鱼 101 / 虎牙 422 / 抖音「短壳页+明确不存在文案」都是明确确认，
+        // 且上一状态在播 → 收口历史会话 + 撤通知
+        assertTrue(
+            NotificationPolicy.shouldCloseOnMissing(
+                beforeIsLive = true, platformMissingConfirmed = true
+            )
+        )
+        // 上一状态没在播：没有进行中的会话要收，也不该改写下播时刻
+        assertFalse(
+            NotificationPolicy.shouldCloseOnMissing(
+                beforeIsLive = false, platformMissingConfirmed = true
+            )
+        )
+        // 平台未确认（抖音纯 HTTP 404 这类可能临时误判的信号）：不收，避免误撤通知
+        assertFalse(
+            NotificationPolicy.shouldCloseOnMissing(
+                beforeIsLive = true, platformMissingConfirmed = false
+            )
+        )
+        assertFalse(
+            NotificationPolicy.shouldCloseOnMissing(
+                beforeIsLive = false, platformMissingConfirmed = false
             )
         )
     }

@@ -6,22 +6,32 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
-import android.os.Bundle
-import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.example.livenotify.Graph
 import com.example.livenotify.R
 import com.example.livenotify.monitor.LiveStreamItem
 import com.example.livenotify.monitor.WidgetPalette
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /**
  * 可滚动小组件的数据源。RemoteViews 集合只能用 RemoteViewsService + Factory 驱动，
  * 条目点击只能「template + fillIn」——不能直接给子项 setOnClickPendingIntent。
  *
  * Factory 跑在主进程（RemoteViewsService 是普通 app service），所以能直读 Graph.db；
- * onDataSetChanged 允许同步读库，头像也在这里预载，getViewAt 只做套色填充。
+ * onDataSetChanged 允许同步读库，但头像只同步查内存缓存，未命中的交给后台并发预取，
+ * 下载完成后 notifyAppWidgetViewDataChanged 触发一次重绘——绝不阻塞 launcher 回调线程。
  */
 class WidgetListService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsService.RemoteViewsFactory =
@@ -29,10 +39,19 @@ class WidgetListService : RemoteViewsService() {
 }
 
 internal class WidgetListFactory(private val context: Context) : RemoteViewsService.RemoteViewsFactory {
+    companion object {
+        /** 头像预取并发上限：避免同时打满连接池，也控制内存峰值 */
+        private const val AVATAR_CONCURRENCY = 4
+    }
+
     private var items: List<LiveStreamItem> = emptyList()
     private var total: Int = 0
     private var dark: Boolean = false
-    private val avatarCache = mutableMapOf<Long, android.graphics.Bitmap?>()
+    private val avatarCache = java.util.concurrent.ConcurrentHashMap<Long, android.graphics.Bitmap>()
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefetchGate = Semaphore(AVATAR_CONCURRENCY)
+    private var prefetchJob: Job? = null
+    private var destroyed = false
 
     override fun onCreate() { /* 数据源在 onDataSetChanged 里建，onCreate 别做重活（20s ANR） */ }
 
@@ -55,12 +74,49 @@ internal class WidgetListFactory(private val context: Context) : RemoteViewsServ
                     title = it.title, avatarUrl = it.avatarUrl, roomUrl = it.roomUrl,
                 )
             }
-        // 预载头像：getViewAt 会被 launcher 频繁调，不能在那里同步下载
+        // 同步阶段只查内存缓存命中项；未命中的不在这里下载，避免 N×20s 阻塞 launcher。
+        // getViewAt 已有「头像→平台图标→昵称首字」占位兜底，先显示占位即可。
         avatarCache.clear()
-        items.forEach { avatarCache[it.id] = WidgetAvatar.get(it.avatarUrl, dark) }
+        items.forEach { item ->
+            WidgetAvatar.peek(item.avatarUrl, dark)?.let { avatarCache[item.id] = it }
+        }
+        // 未命中先记录占位，后台下载完成后会被替换为新快照并触发重绘
+        prefetchAvatars(items, dark)
+    }
+
+    /** 后台并发预取未命中头像，任一成功下载后通知组件重绘一次 */
+    private fun prefetchAvatars(liveItems: List<LiveStreamItem>, darkMode: Boolean) {
+        prefetchJob?.cancel()
+        if (liveItems.isEmpty()) return
+        val snapshot = liveItems.toList()
+        prefetchJob = prefetchScope.launch {
+            val tasks: List<Deferred<Boolean>> = snapshot.map { item ->
+                async {
+                    prefetchGate.withPermit {
+                        if (WidgetAvatar.peek(item.avatarUrl, darkMode) != null) return@withPermit false
+                        WidgetAvatar.get(item.avatarUrl, darkMode) != null
+                    }
+                }
+            }
+            val anyDownloaded = tasks.awaitAll().any { it }
+            if (anyDownloaded && !destroyed) {
+                // 有头像刚落缓存，刷新本地快照，让后续 getViewAt 直接命中
+                snapshot.forEach { item ->
+                    WidgetAvatar.peek(item.avatarUrl, darkMode)?.let { avatarCache[item.id] = it }
+                }
+                val awm = AppWidgetManager.getInstance(context)
+                val ids = awm.getAppWidgetIds(
+                    ComponentName(context, LiveWidgetProvider::class.java)
+                )
+                if (ids.isNotEmpty()) awm.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
+            }
+        }
     }
 
     override fun onDestroy() {
+        destroyed = true
+        prefetchJob?.cancel()
+        prefetchScope.cancel()
         items = emptyList()
         avatarCache.clear()
     }

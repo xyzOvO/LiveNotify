@@ -31,6 +31,8 @@ object DouyinParser {
         val avatar: String?,
         val createTime: Long,
         val notFound: Boolean = false,
+        /** 纯 HTTP 404 信号：PC UA / 临时故障也会 404，不能当「房间不存在」判 Missing */
+        val http404: Boolean = false,
         /** 主播的短号（如 629458933），web_rid 会变但短号稳定，用于复查最新房间 */
         val ownerShortId: String = ""
     )

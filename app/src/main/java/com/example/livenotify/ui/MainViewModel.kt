@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.example.livenotify.util.BackupFormat
 import com.example.livenotify.util.DouyinCookieCapture
 import com.example.livenotify.util.ShareText
@@ -31,6 +33,7 @@ import com.example.livenotify.update.UpdateApi
 import com.example.livenotify.update.UpdateSchedule
 import com.example.livenotify.update.UpdateSharer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +43,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val TAG = "MainViewModel"
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -321,8 +327,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         //   - 主播库写失败 → 把设置恢复成导入前的快照，两边都回到「什么都没发生」。
         // 这样无论哪边失败，用户看到的「已回滚」才是真的。
         val beforePrefs = BackupFormat.snapshotOf(emptyList(), Graph.settings.current(), 0L).prefs
+        // 只在「写设置之后、写库成功之前」需要补偿。写库完成就翻成 false，
+        // 避免后面 MonitorService 那几步抛异常时误把设置恢复回去。
+        var needRestore = false
         try {
             data.prefs.applyTo(Graph.settings)
+            needRestore = true
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -334,25 +344,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
 
+        suspend fun restorePrefs(reason: String) {
+            if (!needRestore) return
+            try {
+                // 取消中的协程默认会拒绝挂起，必须用 NonCancellable 才能真正把设置写回去。
+                withContext(NonCancellable) { beforePrefs.applyTo(Graph.settings) }
+                needRestore = false
+            } catch (t: Throwable) {
+                // 补偿失败不能静默吞：日志留痕，UI 也把「设置未回滚」说清楚。
+                Log.e(TAG, "restore prefs after backup import failed ($reason)", t)
+                _toast.value = "导入失败，且设置回滚未成功，请检查后重试"
+            }
+        }
+
         // 取不到快照的主播在上一阶段已明确跳过并记录了原因，本来就不该进这次写入。
         if (pending.isNotEmpty()) {
             try {
                 editStreamers {
-                    dao.insertAll(pending)
-                    // 备份里带的分组名要补进名册，否则恢复后这些组只能靠「实际出现的组」兜底，
-                    // 一旦组内主播被移走，该组就会凭空消失。
-                    var order = groupDao.maxSortOrder()
-                    pending.map { it.group }
-                        .filter { it.isNotEmpty() }
-                        .distinct()
-                        .forEach { groupDao.insert(GroupEntity(it, ++order)) }
+                    // insertAll（主播）本身是一条 Room 事务，但 groupDao.insert 是逐条独立事务；
+                    // 必须用 withTransaction 把两边包起来，分组中途失败才会连主播一起回滚。
+                    Graph.db.withTransaction {
+                        dao.insertAll(pending)
+                        // 备份里带的分组名要补进名册，否则恢复后这些组只能靠「实际出现的组」兜底，
+                        // 一旦组内主播被移走，该组就会凭空消失。
+                        var order = groupDao.maxSortOrder()
+                        pending.map { it.group }
+                            .filter { it.isNotEmpty() }
+                            .distinct()
+                            .forEach { groupDao.insert(GroupEntity(it, ++order)) }
+                    }
                 }
+                needRestore = false // 主播+分组已落库，成功路径不补偿
                 added = pending.size
             } catch (ce: CancellationException) {
+                restorePrefs("cancelled")
                 throw ce
             } catch (t: Throwable) {
                 // 主播库整体回滚了，把设置也恢复回去，保持「什么都没发生」
-                try { beforePrefs.applyTo(Graph.settings) } catch (_: Throwable) {}
+                restorePrefs("database write failed")
                 return ImportReport(
                     added = 0,
                     skipped = skipped,
@@ -361,6 +390,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         }
+
+        // pending 为空时没有写库动作：设置已成功写入，保留即可（设置本身就是导入内容）。
 
         if (added > 0) {
             MonitorService.refreshIfRunning(getApplication())

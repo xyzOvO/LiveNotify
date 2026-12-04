@@ -32,4 +32,23 @@ object NetworkWake {
         }
         return true
     }
+
+    /**
+     * 轮询循环要不要跳过本轮等待、立刻重跑。
+     *
+     * 网络恢复信号 [lastWakeAt] 晚于「上一轮实际发起尝试的时刻」[lastAttemptAt]，
+     * 说明这次唤醒还没有被任何一轮尝试消费掉，必须补跑一次，否则会白白多等一个周期。
+     *
+     * 关键：这里比的是 lastAttemptAt 而不是 lastRunAt。skip 分支（仅 Wi-Fi / 无网络）
+     * 也算一次尝试；若只更新 lastRunAt，网络一直不满足条件时 lastWakeAt 会恒大于
+     * lastRunAt，循环每轮都判定「有未消费唤醒」，退化成没有 delay 的快循环，
+     * 每轮刷新 DB / 通知 / 小组件。
+     *
+     * lastWakeAt <= 0 表示从未唤醒，不跳过；时间回拨让 lastWakeAt 变小也不跳过，
+     * 交给正常 delay 兜底，不会把用户永久卡在「立刻重跑」里。
+     *
+     * 纯函数，便于 JVM 单测。
+     */
+    fun shouldSkipWait(lastWakeAt: Long, lastAttemptAt: Long): Boolean =
+        lastWakeAt > 0L && lastWakeAt > lastAttemptAt
 }

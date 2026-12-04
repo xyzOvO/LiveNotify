@@ -95,7 +95,14 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
     fun load(uid: Long, force: Boolean = false) {
         if (uid <= 0L) return
         val cur = _channelUi.value
-        if (!force && cur.uid == uid && cur.channel != null && !cur.loading) return
+        if (shouldSkipLoad(
+                force = force,
+                curUid = cur.uid,
+                curLoading = cur.loading,
+                curHasData = cur.channel != null,
+                uid = uid
+            )
+        ) return
         val token = ++channelJobToken
         viewModelScope.launch {
             val keep = _channelUi.value.takeIf { it.uid == uid }
@@ -238,6 +245,8 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
         analysisJob?.cancel()
         _analysis.value = AnalysisUi.Running(userId, 0, "创建分析任务…", days)
         analysisJob = viewModelScope.launch {
+            // 固定住本次任务的 Job：回调里用它判断活跃性，避免读到已被新任务替换的字段
+            val myJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             try {
                 if (!force) {
                     val cached = withContext(Dispatchers.IO) { cache.readAnalysis(userId, days) }
@@ -251,7 +260,11 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val (from, to) = rangeOf(days)
                 val data = BiliStatsApi.analyze(userId, from, to) { p, msg ->
-                    _analysis.value = AnalysisUi.Running(userId, p, msg, days)
+                    // 取消后 synchronize 请求可能稍后才回调：若任务已不活跃，别把
+                    // 状态从 Idle「复活」成 Running（belongsTo 在 uid 未变时挡不住）。
+                    if (myJob?.isActive == true) {
+                        _analysis.value = AnalysisUi.Running(userId, p, msg, days)
+                    }
                 }
                 val now = System.currentTimeMillis()
                 withContext(Dispatchers.IO) {

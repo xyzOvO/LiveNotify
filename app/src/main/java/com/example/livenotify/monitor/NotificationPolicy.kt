@@ -64,4 +64,20 @@ object NotificationPolicy {
         confirmedLive: Boolean,
         lastNotifiedSeed: Long
     ): Boolean = wasLive && !confirmedLive && lastNotifiedSeed > 0L
+
+    /**
+     * Missing（主播/房间明确不存在）时是否要收口上一场直播。
+     *
+     * 只有「上一状态在播 + 平台明确确认不存在」才收：
+     * - 上一状态没在播，没有进行中的会话要收，也不该改写下播时刻；
+     * - 平台未确认（例如抖音纯 HTTP 404 这类可能临时误判的信号）时不收，
+     *   避免把还在播的主播错误收口、误撤通知。
+     *
+     * 与 [shouldCancelLiveNotification] 配套：收口时再按后者判定是否撤通知。
+     * 纯函数，便于 JVM 单测（数据全部虚构）。
+     */
+    fun shouldCloseOnMissing(
+        beforeIsLive: Boolean,
+        platformMissingConfirmed: Boolean
+    ): Boolean = beforeIsLive && platformMissingConfirmed
 }

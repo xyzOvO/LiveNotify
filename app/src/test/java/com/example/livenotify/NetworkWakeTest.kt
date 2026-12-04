@@ -68,4 +68,49 @@ class NetworkWakeTest {
     fun `从未检测过允许唤醒`() {
         assertTrue(NetworkWake.shouldWake(lastRunAt = 0L, lastWakeAt = 0L, now = now))
     }
+
+    // ---- 轮询循环是否跳过等待（lastAttemptAt 方案，B01 回归）----
+
+    @Test
+    fun `唤醒晚于上一轮尝试则跳过等待立即补跑`() {
+        // 网络恢复发生在上一轮开始之后（含检测途中）：这次唤醒还没被消费
+        assertTrue(
+            NetworkWake.shouldSkipWait(
+                lastWakeAt = now - 3_000L,
+                lastAttemptAt = now - 10_000L
+            )
+        )
+    }
+
+    @Test
+    fun `唤醒已被上一轮尝试消费则不再跳过等待`() {
+        // B01 回归：skip 分支也推进 lastAttemptAt，唤醒落在它之前 → 按正常 delay 等待，
+        // 不再退化成每轮都无 delay 的快循环（不会反复刷 DB / 通知 / widget）
+        assertFalse(
+            NetworkWake.shouldSkipWait(
+                lastWakeAt = now - 10_000L,
+                lastAttemptAt = now - 3_000L
+            )
+        )
+        // 同一时刻也算已消费（严格大于才算未消费）
+        assertFalse(NetworkWake.shouldSkipWait(lastWakeAt = now, lastAttemptAt = now))
+    }
+
+    @Test
+    fun `从未网络唤醒不跳过等待`() {
+        assertFalse(NetworkWake.shouldSkipWait(lastWakeAt = 0L, lastAttemptAt = 0L))
+        assertFalse(NetworkWake.shouldSkipWait(lastWakeAt = 0L, lastAttemptAt = now))
+    }
+
+    @Test
+    fun `时间回拨导致唤醒时刻变小不跳过等待`() {
+        // 与 shouldWake 的「回拨按允许唤醒」口径不同：这里回拨成更小值只会不跳过等待，
+        // 交给正常 delay 兜底，不会把用户卡在「立刻重跑」里
+        assertFalse(
+            NetworkWake.shouldSkipWait(
+                lastWakeAt = now - 100_000L,
+                lastAttemptAt = now
+            )
+        )
+    }
 }

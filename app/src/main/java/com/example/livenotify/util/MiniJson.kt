@@ -8,10 +8,12 @@ package com.example.livenotify.util
  * 纯 Kotlin 实现才能让编解码真正被测到。
  */
 internal object MiniJson {
+    /** 最大嵌套层数。正常备份最深 4 层；更深一律视为恶意/损坏输入，避免递归爆栈。 */
+    const val MAX_DEPTH = 16
 
     fun parse(text: String): Any? {
         val p = Parser(text)
-        val v = p.value()
+        val v = p.value(0)
         p.skipWs()
         if (p.pos != text.length) error("尾部有多余内容")
         return v
@@ -39,12 +41,13 @@ internal object MiniJson {
             while (pos < s.length && s[pos].isWhitespace()) pos++
         }
 
-        fun value(): Any? {
+        fun value(depth: Int = 0): Any? {
+            if (depth > MAX_DEPTH) error("JSON 嵌套过深（超过 $MAX_DEPTH 层）")
             skipWs()
             if (pos >= s.length) error("意外结束")
             return when (s[pos]) {
-                '{' -> obj()
-                '[' -> array()
+                '{' -> obj(depth)
+                '[' -> array(depth)
                 '"' -> string()
                 't' -> { literal("true"); true }
                 'f' -> { literal("false"); false }
@@ -58,7 +61,7 @@ internal object MiniJson {
             pos += word.length
         }
 
-        private fun obj(): Map<String, Any?> {
+        private fun obj(depth: Int): Map<String, Any?> {
             pos++ // {
             val out = LinkedHashMap<String, Any?>()
             skipWs()
@@ -70,7 +73,7 @@ internal object MiniJson {
                 skipWs()
                 if (pos >= s.length || s[pos] != ':') error("缺少冒号")
                 pos++
-                out[k] = value()
+                out[k] = value(depth + 1)
                 skipWs()
                 if (pos >= s.length) error("对象未闭合")
                 when (s[pos]) {
@@ -81,13 +84,13 @@ internal object MiniJson {
             }
         }
 
-        private fun array(): List<Any?> {
+        private fun array(depth: Int): List<Any?> {
             pos++ // [
             val out = ArrayList<Any?>()
             skipWs()
             if (pos < s.length && s[pos] == ']') { pos++; return out }
             while (true) {
-                out.add(value())
+                out.add(value(depth + 1))
                 skipWs()
                 if (pos >= s.length) error("数组未闭合")
                 when (s[pos]) {

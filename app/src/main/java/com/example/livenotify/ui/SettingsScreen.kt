@@ -90,6 +90,7 @@ import com.example.livenotify.update.ReleaseNotes
 import com.example.livenotify.update.UpdateApi
 import com.example.livenotify.util.AutoStartHelper
 import com.example.livenotify.util.BackupFormat
+import com.example.livenotify.util.BackupLimits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -1053,12 +1054,15 @@ private fun BackupBlock(vm: MainViewModel, context: Context) {
         scope.launch {
             busy = true
             message = null
-            val text = withContext(Dispatchers.IO) {
-                context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            val read = runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { BackupLimits.readBounded(it) }
+                }
             }
             busy = false
-            if (text.isNullOrBlank()) {
-                message = "读取失败：文件内容为空"
+            val text = read.getOrNull()
+            if (read.isFailure || text.isNullOrBlank()) {
+                message = "读取失败：${read.exceptionOrNull()?.message ?: "文件内容为空"}"
                 return@launch
             }
             val parsed = runCatching { BackupFormat.decode(text) }

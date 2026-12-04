@@ -117,7 +117,7 @@ To add a streamer: tap **+** at the bottom right and paste a room URL or a room 
 | **Pause / resume** | A paused card stays in the list but is not polled or notified; resuming aligns with the current session so an ongoing stream is not reported as new |
 | **Backup & restore** | Export / import JSON to a local file for a new phone or a reinstall; cookies, live state and cooldowns are deliberately excluded. Import shows a preview ("N added / M skipped — already present") before writing, then writes streamers and settings as one unit — any failure rolls everything back and never overwrites existing notes or pause states |
 | **Fully local** | No account, no server, no analytics. Everything lives in a local Room database |
-| **Home-screen widget** | See who's live right on your home screen: circular avatar + nickname + stream title + platform icon, in a dark "live marquee" style that follows the app theme (light / dark); compact / expanded sizes, both resizable horizontally and vertically (2 rows compact; expanded sizes by height, up to 6 and scrollable); tap a streamer to open their room, empty state when nobody is live. A one-tap "Add to home screen" entry lives in Settings. Refreshes with each polling round — no second polling loop; offline / waiting-for-Wi-Fi / stale states are shown honestly |
+| **Home-screen widget** | See who's live right on your home screen: circular avatar + nickname + stream title + platform icon, in a dark "live marquee" style that follows the app theme (light / dark); a single scrollable list shows every live streamer — scroll up and down to see them all, and the widget size only changes how many rows are visible at once, never the item count; tap a streamer to open their room, status dots reflect the real detection state, empty state when nobody is live. A one-tap "Add to home screen" entry lives in Settings. Refreshes with each polling round — no second polling loop; offline / waiting-for-Wi-Fi / stale states are shown honestly |
 
 ### 📊 Data, Updates & Reliability
 
@@ -167,8 +167,7 @@ Two ways to add it: Settings → "Desktop widget" → "Add to home screen" for a
 
 | Size | What it shows |
 |---|---|
-| Compact (default) | Top line "monitor status + N/M live", up to 2 live streamers (avatar / nickname / title / platform icon); overflow shows "N more live" |
-| Expanded | Same layout, showing as many rows as the actual height allows (up to 6), scrollable to reveal every live streamer |
+| Any size | Top line "monitor status + N/M live"; below it a single scrollable list showing every live streamer (avatar / nickname / title / platform icon). Scroll to see them all — the widget size only changes how many rows are visible at once, never the item count, and there is no overflow hint text |
 
 Tap a streamer to open their live room; tap the blank area to open the app. Status dots match their labels: normal is green, while service-off / no-network / waiting-for-Wi-Fi / fetching / stale each have their own colour and wording — never a fake "all good". The widget refreshes with each polling round at no extra battery cost.
 
@@ -433,7 +432,7 @@ One round: read enabled entries → group by platform → call `platform.fetch()
 | Network error / timeout | **Known state is untouched** ("could not fetch" ≠ "not live"); only the error counter grows, and cards turn red after 3 consecutive failures |
 | No valid network for the round | No requests, no error counters, no state changes; UI and persistent notification say "Waiting for network / Waiting for Wi-Fi" |
 | API change / parse failure | Marked non-retryable with a message; Douyin explicitly says "page structure may have changed" |
-| Expired Douyin room / stream ended | The landing page degrades to an empty shell — treated as offline (better to miss than to false-alarm) |
+| Expired Douyin room / stream ended | When the landing page degrades to a short shell and no room state can be read, this is a parse failure: the last known result is kept (neither "live" nor "offline" is reported); only `status=4` inside the room object or an explicit 404 page counts as offline |
 | Bilibili rate limit (code -412 / -509) | Retryable, with the throttler enforcing a minimum interval |
 | Streamer renamed / new avatar | Nickname, avatar, title and room URL are written back every round |
 | Account deleted / room removed | Marked invalid, shown as "Invalid", no alerts, kept until the user removes it |
@@ -467,7 +466,7 @@ One round: read enabled entries → group by platform → call `platform.fetch()
 
 | Item | Result |
 |---|---|
-| **DB migration v1→v8 automation** | ✅ Real SQLite from multiple starting points, every column checked against the schema snapshot; **312 unit tests pass**, lint 0 errors |
+| **DB migration v1→v8 automation** | ✅ Real SQLite from multiple starting points, every column checked against the schema snapshot; **340 unit tests pass**, lint 0 errors |
 | **Four-platform round** | ✅ 4 streamers across 4 platforms: `checked=4 notified=0 err=0` |
 | **Search / filters / Settings back** | ✅ Action sheet, immediate check, search & filters, Back-to-collapse and swipe-back all verified on device |
 | **Catch-up / in-app update** | ✅ On device: alerts re-sent after permission restored; in-place upgrades keep data; user confirmed in-app update works |
@@ -475,8 +474,9 @@ One round: read enabled entries → group by platform → call `platform.fetch()
 | **Long-running device check (v1.1.3)** | ✅ Service recovers after process death, foreground service survives Doze with screen off, boots on BOOT_COMPLETED; `err=0 pending=0` throughout |
 | **Douyin in-app cookie capture (v1.1.4)** | ✅ On device: in-app sign-in & capture flow works; first screen goes straight to the login page; cookie stored encrypted, excluded from backups |
 | **Home-screen widget (v1.1.5)** | ✅ On device: dark "live marquee" version renders correctly (`3/11 live` + streamer avatars/nicknames/titles), resizes horizontally & vertically, tapping an avatar opens the room; both the cold-start blank issue and the RemoteViews inflate issue were fixed and re-verified |
-| **Widget enhancements (v1.1.6)** | ✅ On device: stretching the widget reveals streamers 5 and 6 automatically and the list scrolls to show every live streamer; the overflow hint follows the visible row count; on MIUI, where one-tap pinning is falsely reported as supported, a manual three-step guide appears after 2 seconds (`dumpsys appwidget` confirms no instance was created); light / dark theme switches apply instantly; the "normal" status dot and label are both green while the other five states keep their own colours |
+| **Widget enhancements (v1.1.6)** | ✅ On device: a single scrollable list shows every live streamer and scrolls to reveal them all; widget size only affects visible rows, not the item count, and there is no overflow hint; on MIUI, where one-tap pinning is falsely reported as supported, a manual three-step guide appears after 2 seconds (`dumpsys appwidget` confirms no instance was created); light / dark theme switches apply instantly; the "normal" status dot and label are both green while the other five states keep their own colours |
 | **Widget avatar cache (v1.1.8)** | ✅ Fixed a cache unit mismatch: capacity and `sizeOf` now both use bytes, so the 2.25 MB budget holds ~64 avatars (previously KB units capped it at ~1.7, causing repeated re-downloads); avatar downloads gained four guards — HTTP status, Content-Length, actual read limit and decode dimensions; 4 pure-function unit tests lock these boundaries. On-device cache reuse was not verified in this version |
+| **Stability and boundary hardening (v1.1.9)** | ✅ Network-recovery wake now judges against the "last attempt time", so offline idle loops no longer spin; a streamer is closed into history — with end time, last-end stamp and notification dismissal — only when the platform explicitly says "not found", and a bare 404 keeps state instead of misfiring; backup import now wraps streamers and groups in one transaction with cancellation rollback, plus 2 MB / count / depth caps against OOM; widgets clear cache when all instances are removed and pre-fetch avatars in a bounded background pool (max 4); stats requests are cancellable with a 16 MB response cap and MsgPack depth limit 64; the UID dialog loads once; CI permissions are scoped to the release job. **340 unit tests pass**, lint 0 errors, verified on device |
 | **Huya alert clear / cookie save (v1.1.5)** | ✅ Huya alerts are now cleared on confirmed offline even when the stream-start time is zero; cookie encryption failures are reported honestly with the old value preserved; regression tests lock down both edges |
 
 ---

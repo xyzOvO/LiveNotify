@@ -187,8 +187,14 @@ fun StatsScreen(
             onDismiss = { showUidDialog = false },
             onConfirm = { uid ->
                 showUidDialog = false
-                selectedUid = uid
-                vm.load(uid)
+                if (uid == selectedUid) {
+                    // 相同 uid：LaunchedEffect(selectedUid) 不会重跑，显式强制刷新一次。
+                    // 换 uid 时只改 selectedUid，让 LaunchedEffect 成为唯一加载入口，
+                    // 避免「对话框 + LaunchedEffect」双调用发两轮请求。
+                    vm.load(uid, force = true)
+                } else {
+                    selectedUid = uid
+                }
             }
         )
     }
