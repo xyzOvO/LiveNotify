@@ -46,9 +46,9 @@
   <sub><b>Home screen (search expanded)</b> · sticky search field / filter chips / four platform cards · closing search reveals the magnifier entry (see <a href="#ui">🖼 Screens &amp; UI</a>)</sub>
 </p>
 
-Supports **Bilibili / Douyin / Douyu / Huya**. A foreground service polls in the background (120 seconds by default), posts a local notification when someone goes live, and **tapping it opens the live room directly**; the notification is cleared once the stream is confirmed offline. Regaining network connectivity triggers an immediate extra check instead of waiting a whole interval. Each card shows "live for…" or "last live 5 days ago", so the state of every platform is visible at a glance.
+Supports **Bilibili / Douyin / Douyu / Huya**. A foreground service polls in the background (120 seconds by default), posts a local notification when someone goes live, and **tapping it opens the live room directly**; the notification is cleared once the stream is confirmed offline. Regaining network connectivity triggers an immediate extra check instead of waiting a whole interval. Each card shows "live for…" or "last live 5 days ago", so the state of every platform is visible at a glance. If a streamer retitles the stream mid-broadcast, that gets one notification of its own — once per session; later title edits only update that same notification silently.
 
-There is also an optional **Bilibili stats page**: follower history, monthly audience trends, career totals, and interaction analysis for any UID (messages / gifts / active hours / favourite rooms). Every number is labelled with its statistical scope — lifetime totals are never presented as "last month".
+There is also an optional **Bilibili stats page**: follower count, guard count, room follower count and live state come from Bilibili's official public endpoints as current values, and follower / guard curves are accumulated on-device per day. Monthly audience trends, career totals and interaction analysis depend on message-level data and are unavailable for now after the original source shut down; the UI keeps a note.
 
 > [!WARNING]
 > **LiveNotify is free and open source, forever.** If you paid for it anywhere, you were scammed — request a refund. Any paid build is a repackaged fraud and has nothing to do with this project.
@@ -93,6 +93,7 @@ To add a streamer: tap **+** at the bottom right and paste a room URL or a room 
 | **Reconnect wakes the poller** | A system network callback triggers one immediate check when connectivity returns (airplane mode off, etc.), with a 60 s cooldown to avoid churn — no waiting out the rest of the interval |
 | **Rate limits aren't mistaken for offline** | If Bilibili's batch endpoint rate-limits or returns partial data, the missing streamer is treated as a retryable failure and keeps its last state — not flipped to offline with its pending alert cleared |
 | **Three guards against false alarms** | State transition + consecutive confirmations + per-session deduplication, so a flaky network cannot fake a "just went live" event |
+| **Extra round on session switches** | When a streamer ends one session and immediately starts another, the alert waits for one more confirmation instead of firing on the first observation — platforms occasionally jitter the start time, which would otherwise ring twice for the same stream |
 | **Battery & data friendly** | Bilibili's batch endpoint handles 20 streamers in one request; polling slows down on mobile data; optional Wi-Fi-only mode; zero requests while offline |
 | **Honest status** | If the service is not running, notification permission is off, or a round was skipped, the UI says so explicitly instead of claiming "all quiet" |
 
@@ -101,20 +102,29 @@ To add a streamer: tap **+** at the bottom right and paste a room URL or a room 
 | Feature | Details |
 |---|---|
 | **Live notification** | Tapping it opens the live room; one notification per session, plus a cooldown. The alert is actively cleared once the offline state is confirmed — a single failed check or network blip won't remove it |
+| **Title-change alert** | If the streamer retitles the stream while live, that earns a notification of its own; **once per session** — later edits only update the text of that same notification and never ring again. It fires only when the stream was already live and is still confirmed live this round, so a teaser title edited after the stream ends does not count. It reuses the live alert's channel and quiet-hours settings; no new channel is added |
 | **Adjustable alert style** | Sound and vibration for live alerts can be toggled separately (notification channels on Android 8+) |
 | **Hide the persistent notification** | A foreground service must keep one notification; it can be minimised to the lowest visibility or disabled entirely in the system channel settings |
 | **Missed alerts are re-sent** | If notification permission or the live-alert channel is off, that session is *not* marked as notified. Once permission is back, the next round re-sends it; alerts older than 30 minutes are dropped (alerts suppressed by quiet hours never enter the queue at all) |
 | **Quiet hours** | Optional night-time silence; polling keeps running, just with a longer interval |
+| **Cooldown floor** | The alert cooldown now has a 1-minute minimum; it can no longer be set to 0, which switched off the only time-based fallback |
+| **Clock rollback** | If the system clock jumps backwards, the cooldown is treated as still running, so a rollback cannot let alerts ring back to back |
 
 ### 📋 Follow List
 
 | Feature | Details |
 |---|---|
 | **Last live time** | Cards show "Live for 1 h 23 m" or "Last live 5 days ago · 10-23 15:26" |
-| **Search & filter** | Search by nickname or room ID, filter by platform, show live only; live result count and a one-tap "clear filters" / "add streamer" empty state |
+| **Search & filter** | Search by nickname or room ID, filter by platform, show live only, show invalid only; live result count and a one-tap "clear filters" / "add streamer" empty state |
+| **Show invalid only** | Narrow the list to entries that have gone invalid, so streamers whose accounts or rooms are gone can be dealt with in one pass instead of being hunted down in a healthy list |
 | **Tap / long-press to manage** | Cards never navigate on their own — both gestures open the action sheet: open room / copy link / Bilibili stats / pause / remove |
 | **Share-sheet import** | Share a live-room text from Bilibili, Douyin, etc. → choose "开播提醒" → the platform is detected and the field is prefilled; nothing is added until you confirm |
-| **Pause / resume** | A paused card stays in the list but is not polled or notified; resuming aligns with the current session so an ongoing stream is not reported as new |
+| **Pause / resume** | A paused card stays in the list but is not polled or notified; resuming aligns with the current session so an ongoing stream is not reported as new. Removing or pausing a streamer also withdraws that streamer's notification, so the shade is left without orphans |
+| **Remove invalid streamers** | Clears every invalid entry in one tap; the action only appears when such entries actually exist, so a healthy list never carries it |
+| **Empty-state guidance** | With nothing followed, an "Add your first streamer" button plus the real state of notification permission / battery optimisation / auto-start — whichever is missing is visible on the spot |
+| **Add failures explain themselves** | Three distinct messages: platform not recognised, no streamer found in that ID or link, and network unreachable — instead of one catch-all "could not resolve" |
+| **Background polling failures are surfaced** | If the streamer is added but background polling did not start, the app says so instead of a bare "Added" |
+| **Undo reports conflicts** | Delete a streamer and tap "Undo": a conflict with a later change is reported rather than silently swallowed |
 | **Backup & restore** | Export / import JSON to a local file for a new phone or a reinstall; cookies, live state and cooldowns are deliberately excluded. Import shows a preview ("N added / M skipped — already present") before writing, then writes streamers and settings as one unit — any failure rolls everything back and never overwrites existing notes or pause states |
 | **Fully local** | No account, no server, no analytics. Everything lives in a local Room database |
 | **Home-screen widget** | See who's live right on your home screen: circular avatar + nickname + stream title + platform icon, in a dark "live marquee" style that follows the app theme (light / dark); a single scrollable list shows every live streamer — scroll up and down to see them all, and the widget size only changes how many rows are visible at once, never the item count; tap a streamer to open their room, status dots reflect the real detection state, empty state when nobody is live. A one-tap "Add to home screen" entry lives in Settings. Refreshes with each polling round — no second polling loop; offline / waiting-for-Wi-Fi / stale states are shown honestly |
@@ -123,9 +133,10 @@ To add a streamer: tap **+** at the bottom right and paste a room URL or a room 
 
 | Feature | Details |
 |---|---|
-| **Bilibili follower trends** | Long-press a Bilibili streamer → follower history chart, monthly interacting / paying / subscribing viewers, career totals (each block states its scope) |
-| **Bilibili interaction events** | Enter any UID to see messages, gifts, subscriptions, active hours and favourite rooms |
+| **Bilibili stats (current values)** | Long-press a Bilibili streamer → follower count, guard count, room follower count and live state, plus avatar / nickname / title — all read from Bilibili's official public endpoints as current values, each block labelled with its fetch time |
+| **Bilibili stats (history curves)** | Follower and guard curves are accumulated on-device, one point per day: every view or refresh records that day's value, so a curve only forms after sustained use; a new device or cleared data starts from zero |
 | **Cached Bilibili stats** | The last successful result is stored locally: reopening shows the cache with an "updated X ago" label and keeps it even when stale; only a manual refresh hits the network, and a failed refresh keeps the old data |
+| **Bilibili stats (currently unavailable)** | Monthly audience trend, career totals and interaction-event details depend on message-level data; with the original data source shut down they are unavailable for now, and the UI keeps an explanatory notice |
 | **In-app updater** | Silently checks GitHub Releases on launch: current vs. latest version side by side, full changelog, byte-level download progress, in-place retry, SHA-256 verification, signature comparison, then the system installer |
 | **Data you can trust** | Migration tests run the full chain on real SQLite from v1 / v2 / v3 / v7 (now up to v8), compare every column against the committed schema snapshot, and verify pause state and dedup fields row by row. Release CI verifies the signing fingerprint, that versionName / versionCode match the tag, and ships a SHA-256 checksum alongside the APK |
 | **Local-only run log** | Detection failures and undelivered alerts are redacted and written to a local Room table (auto-pruned at 7 days or 5000 rows); the diagnostics page shows "Recent issues". Reports contain no cookie / token and can be copied or filed via GitHub Issues |
@@ -182,12 +193,15 @@ Tap a streamer to open their live room; tap the blank area to open the app. Stat
 | Home | Tap the magnifier next to the list header | Expands the sticky search bar and filter chips, and focuses the input |
 | Search | Type a nickname / room ID / Bilibili short ID | Filters live, header shows "N / total"; the keyboard is dismissed automatically when you scroll the results |
 | Search | Tap × in the input / "Cancel" / Back | With text: × clears it, a second tap closes search; "Cancel" and the Back key also close it — Back only collapses search, it never exits the app |
-| Filter chips | Pick a platform / "Live only" | Filters stack; tap the same chip again to clear it. On narrow screens the chips scroll horizontally instead of eating half the screen |
+| Filter chips | Pick a platform / "Live only" / "Invalid only" | Filters stack; tap the same chip again to clear it. On narrow screens the chips scroll horizontally instead of eating half the screen |
 | Empty result | "Clear filters" / "Add streamer" | Returns to the full list, or opens the add dialog directly |
-| Action sheet | Open room / copy link / follower stats / pause or resume / remove | "Follower stats" appears for Bilibili streamers only; a paused card stays in the list but is not polled |
+| Empty list | "Add your first streamer" | The entry point when nothing is followed, with the real state of notification permission / battery optimisation / auto-start listed beside it |
+| Action sheet | Open room / copy link / follower stats / pause or resume / remove | "Follower stats" appears for Bilibili streamers only; a paused card stays in the list but is not polled; an invalid entry also offers "Remove invalid" |
 | Add | Bottom-right **+** | Paste a URL / room ID / a whole share text; platform can be forced (Auto / Bilibili / Douyin / Douyu / Huya) |
+| Add | Entering a Douyin number | Says up front that a Douyin number can only be resolved while the streamer is live, and that pasting the room link works just as well — no waiting on a resolution that cannot succeed |
 | Add | "识别主播" (Identify) → "确认添加" (Confirm) | **Identify first, confirm second**: the dialog shows platform, nickname, room ID and the resolved result. "返回修改" (Go back) returns to editing; nothing is written automatically |
 | System share | Share a room text from another app → choose "开播提醒" | Prefills and detects the platform, still requires your confirmation |
+| Remove | Tap "Undo" after deleting | A conflict with a later change is reported as a failed undo instead of failing silently |
 | Settings | Status card | Whether the service is actually running, the effective interval, last round duration (red when it overruns), current network, next check time, pending alert count, last check time, followed-streamer count and quiet-hours state |
 | Settings | Polling / Notifications / Background permissions / Data / Other | Polling: interval, Wi-Fi only, confirmation count; Notifications: sound & vibration, test notification, quiet hours, hide persistent notification, channel settings; Background permissions: auto-start, battery optimisation, notification permission with shortcuts, plus the "N live alerts pending re-send" notice; Data: backup & restore, Bilibili stats, Douyin cookie; Other: check for updates |
 | Settings | Back key / back swipe | Returns to the home screen instead of leaving the app |
@@ -206,15 +220,15 @@ Each avatar carries the official platform badge in its bottom-right corner. Live
 </p>
 
 <p align="center">
-  <img src="docs/screenshot-fans.png" width="240" alt="Bilibili stats: follower overview, history chart, monthly audience" />
-  <img src="docs/screenshot-career.png" width="240" alt="Monthly audience breakdown and career totals" />
-  <img src="docs/screenshot-interaction.png" width="240" alt="Interaction events: messages, gifts and activity for any UID" />
+  <img src="docs/screenshot-fans.png" width="240" alt="Bilibili stats: follower and guard overview with the on-device daily follower curve" />
+  <img src="docs/screenshot-career.png" width="240" alt="Monthly audience and career totals screen (unavailable since the original source shut down; screenshot kept)" />
+  <img src="docs/screenshot-interaction.png" width="240" alt="Interaction events screen (unavailable since the original source shut down; screenshot kept)" />
 </p>
 <p align="center">
-  <sub><b>Follower trends</b> overview / samples / monthly audience　·　<b>Career totals</b> since the first stream　·　<b>Interaction events</b> any UID<br/>Sample figures are redacted; scope labels are kept</sub>
+  <sub><b>Followers and guards</b> current values + on-device daily curve　·　<b>Monthly audience / career totals / interaction events</b> unavailable since the original source shut down; screenshots kept as a UI record<br/>Sample figures are redacted</sub>
 </p>
 
-> Every number is labelled with its scope: followers are "a snapshot as of MM-DD", sessions and total income are "lifetime", and the follower chart states "community collection window, N samples, spanning N days" — a third-party sample is never passed off as complete history. Endpoints and limits: [📈 Bilibili Stats](#bili-stats).
+> Every number is labelled with its scope: follower, guard and room-follower counts and the live state are current values as of the fetch time; follower and guard curves state how many days were recorded on this device and the date range, and restart from zero on a new device — a locally accumulated fragment is never presented as the platform's full history. Endpoints and limits: [📈 Bilibili Stats](#bili-stats).
 
 ---
 
@@ -390,9 +404,9 @@ app/
     │   ├── HuyaPlatform.kt      Huya: liveStatus + realLiveStatus cross-check
     │   └── DouyinParser.kt      Landing-page parser (anchored on the room object) + risk detection
     ├── net/Http.kt           OkHttp wrapper + per-host throttling
-    ├── bili/                 Bilibili stats: third-party endpoints + hand-written MessagePack decoder
-    │   ├── BiliStatsApi.kt   All five statistics endpoints
-    │   ├── StatsEndpoint.kt  Line selection (primary / mirror, remembers last success)
+    ├── bili/                 Bilibili stats: official endpoints + daily on-device history
+    │   ├── BiliStatsApi.kt   Official endpoint client: current values
+    │   ├── StatsEndpoint.kt  Endpoint URLs in one place
     │   ├── StatsCache.kt     Local cache: read first, network only on manual refresh
     │   └── MsgPack.kt        Hand-written MessagePack decoder (no dependency)
     ├── update/               In-app updater
@@ -404,6 +418,7 @@ app/
     │   └── ApkInstaller.kt   Package / signature / version self-check + FileProvider installer
     ├── monitor/
     │   ├── MonitorEngine.kt  ★ Engine: batch fetch → compare → dedup → notify → persist
+    │   ├── TitleChange.kt    Title-change decision (pure functions: already alerted this session, did the title really change)
     │   ├── PollSchedule.kt   Single source of truth for periods (fixed slots, mobile factor, quiet hours)
     │   ├── NetworkState.kt   Connectivity (VPN decided by the underlying network; both misreads are unit-tested)
     │   ├── MonitorService.kt Foreground polling loop (specialUse, self-heals after task dismissal)
@@ -424,6 +439,17 @@ One round: read enabled entries → group by platform → call `platform.fetch()
 3. **Session dedup + cooldown**: `lastNotifiedLiveStart` records the notified session; same session never repeats, plus a cooldown (default 10 minutes).
 4. **Reversible alert**: the live notification is cleared only after an **offline state is confirmed**; a single failed check, rate limit or Unknown result keeps the alert (no false "already offline" removal).
 5. **Network wake-up**: the service registers the system default network callback, interrupting the current wait for an immediate re-check when connectivity returns; two throttles (under 15 s since the last check, under 60 s since the last wake) prevent churn. The callback is unregistered on service destroy and coexists idempotently with the "Check now" action.
+
+### 🕐 How live and title-change alerts are decided
+
+Live alerts are already guarded three ways: state transition, consecutive confirmations and per-session dedup. The title-change alert rides the same logic with one extra rule:
+
+- **Trigger**: the title is only compared while the streamer was already live and is still confirmed live this round. A teaser title the platform edits after the stream ends is not a title change of that stream, so it never alerts.
+- **Once per session**: the first retitle of a session posts a notification; later retitles only update that notification's text silently. The wording is "once per session", not "never repeats".
+- **Same channel, same quiet hours**: it uses the live alert's notification channel and quiet-hours setting; no new channel is created, and a retitle stays silent inside quiet hours.
+- **One extra confirmation on session switches**: when a streamer ends a session and immediately starts another, platforms sometimes jitter the start time and it looks like two sessions back to back. That case waits for one more confirmation before notifying.
+- **Cooldown floor**: the minimum cooldown moved from 0 to 1 minute. 0 used to mean "no limit", which switched off the only time-based fallback.
+- **Clock rollback**: when the system clock is set backwards, the cooldown is treated as still running, so a rewind cannot let alerts ring back to back.
 
 ### 🚧 Edge cases
 
@@ -466,7 +492,7 @@ One round: read enabled entries → group by platform → call `platform.fetch()
 
 | Item | Result |
 |---|---|
-| **DB migration v1→v8 automation** | ✅ Real SQLite from multiple starting points, every column checked against the schema snapshot; **340 unit tests pass**, lint 0 errors |
+| **DB migration v1→v8 automation** | ✅ Real SQLite from multiple starting points, every column checked against the schema snapshot; **390 unit tests pass**, lint 0 errors |
 | **Four-platform round** | ✅ 4 streamers across 4 platforms: `checked=4 notified=0 err=0` |
 | **Search / filters / Settings back** | ✅ Action sheet, immediate check, search & filters, Back-to-collapse and swipe-back all verified on device |
 | **Catch-up / in-app update** | ✅ On device: alerts re-sent after permission restored; in-place upgrades keep data; user confirmed in-app update works |
@@ -476,7 +502,7 @@ One round: read enabled entries → group by platform → call `platform.fetch()
 | **Home-screen widget (v1.1.5)** | ✅ On device: dark "live marquee" version renders correctly (`3/11 live` + streamer avatars/nicknames/titles), resizes horizontally & vertically, tapping an avatar opens the room; both the cold-start blank issue and the RemoteViews inflate issue were fixed and re-verified |
 | **Widget enhancements (v1.1.6)** | ✅ On device: a single scrollable list shows every live streamer and scrolls to reveal them all; widget size only affects visible rows, not the item count, and there is no overflow hint; on MIUI, where one-tap pinning is falsely reported as supported, a manual three-step guide appears after 2 seconds (`dumpsys appwidget` confirms no instance was created); light / dark theme switches apply instantly; the "normal" status dot and label are both green while the other five states keep their own colours |
 | **Widget avatar cache (v1.1.8)** | ✅ Fixed a cache unit mismatch: capacity and `sizeOf` now both use bytes, so the 2.25 MB budget holds ~64 avatars (previously KB units capped it at ~1.7, causing repeated re-downloads); avatar downloads gained four guards — HTTP status, Content-Length, actual read limit and decode dimensions; 4 pure-function unit tests lock these boundaries. On-device cache reuse was not verified in this version |
-| **Stability and boundary hardening (v1.1.9)** | ✅ Network-recovery wake now judges against the "last attempt time", so offline idle loops no longer spin; a streamer is closed into history — with end time, last-end stamp and notification dismissal — only when the platform explicitly says "not found", and a bare 404 keeps state instead of misfiring; backup import now wraps streamers and groups in one transaction with cancellation rollback, plus 2 MB / count / depth caps against OOM; widgets clear cache when all instances are removed and pre-fetch avatars in a bounded background pool (max 4); stats requests are cancellable with a 16 MB response cap and MsgPack depth limit 64; the UID dialog loads once; CI permissions are scoped to the release job. **340 unit tests pass**, lint 0 errors, verified on device |
+| **Stability and boundary hardening (v1.1.9)** | ✅ Network-recovery wake now judges against the "last attempt time", so offline idle loops no longer spin; a streamer is closed into history — with end time, last-end stamp and notification dismissal — only when the platform explicitly says "not found", and a bare 404 keeps state instead of misfiring; backup import now wraps streamers and groups in one transaction with cancellation rollback, plus 2 MB / count / depth caps against OOM; widgets clear cache when all instances are removed and pre-fetch avatars in a bounded background pool (max 4); stats requests are cancellable with a 16 MB response cap and MsgPack depth limit 64; the UID dialog loads once; CI permissions are scoped to the release job. **390 unit tests pass**, lint 0 errors, verified on device |
 | **Huya alert clear / cookie save (v1.1.5)** | ✅ Huya alerts are now cleared on confirmed offline even when the stream-start time is zero; cookie encryption failures are reported honestly with the old value preserved; regression tests lock down both edges |
 
 ---
@@ -485,31 +511,29 @@ One round: read enabled entries → group by platform → call `platform.fetch()
 
 ## 📈 Bilibili Stats (optional)
 
-Long-press a Bilibili streamer → "粉丝走势与数据" (Follower trends & stats), or open it from Settings. Two parts:
+Long-press a Bilibili streamer → "粉丝走势与数据" (Follower trends & stats), or open it from Settings.
 
-**Follower trends**: follower-history chart, monthly interacting / new / returning / paying viewers, subscribers and gift value, plus career totals (sessions, active days, total duration, total messages, total income).
+**Current values**: follower count, guard count, room follower count, live state, plus avatar / nickname / title, all taken from Bilibili's official public endpoints as current values. They refresh when the page opens or you tap refresh, and carry the time they were fetched.
 
-**Interaction events**: enter any Bilibili UID to see their message volume per room, gifts, active days, event-type breakdown, favourite rooms, a weekday × hour activity heatmap and frequent words. A **recent interactions** list follows — individual messages / gifts / subscriptions / super chats in reverse chronological order, each with its time and room.
+**History curves**: follower and guard curves are recorded on-device, one point per day — each view or refresh writes that day's value into the local database, so a curve only appears after sustained use. A new device, cleared data or a reinstall starts from zero, and the UI says so.
 
-Thanks to [danmakus.com](https://danmakus.com/): this page uses a public community-collected statistics API. **Coverage depends on what the community collected**; it is not official Bilibili data and requires no account login. The app labels the source on the interaction page too, and the API docs live at [/swagger/index.html](https://ukamnads.icu/swagger/index.html).
+**Currently unavailable**: monthly audience trend, career totals and interaction-event details (messages / gifts / guards) depend on message-level data. With the original data source shut down, these views are unavailable for now. The entry points and the explanatory notice stay in the UI — the feature was not removed on purpose.
 
-| Purpose | Endpoint |
+| Data | Source |
 |---|---|
-| Streamer info + follower history | `GET /api/v2/channel?uId=` |
-| Monthly audience trend | `GET /api/v2/channel/audience-trend?uId=` |
-| Career totals | `GET /api/v2/wiki/channel/{uid}/career` |
-| User interaction analysis | `POST /api/v3/user-analysis-jobs` → poll → `/result` (MessagePack) |
-| Recent interactions (row by row) | `GET /api/v3/users/{userId}/history` (per-session messages / gifts) |
+| Follower / guard / room follower counts, live state | Bilibili official public endpoints, current values |
+| Avatar / nickname / room title | Bilibili official public endpoints, current values |
+| Follower and guard curves | Accumulated on-device per day; the value is written on each view / refresh |
+| Monthly audience trend / career totals / interaction-event details | Unavailable for now: needs message-level data, original source shut down |
 
 Things worth stating plainly:
 
-- **Every number carries its scope**: followers are the latest snapshot ("as of MM-DD"); sessions, total income, total duration and total messages are **lifetime** totals from the first stream date reported by `career`; the follower chart states the **current collection window** (usually two or three months, a dozen samples) and depends on community coverage; monthly audience is fixed to the last 12 months; interaction analysis states the submitted time range.
+- **Every number carries its scope**: current values show the time they were fetched ("as of MM-DD HH:mm"); follower / guard curves show how many days were recorded on this device and the date range, and state that a new device starts from zero — a locally accumulated fragment is never presented as the platform's full history.
 - Requests carry only a uid — never your follow list and never any login state.
-- An analysis job is a heavy server-side query, so it is **only started by tapping "Start analysis"**. Streamer data and successful results are cached locally; reopening shows the cache with its update time, and a failed refresh keeps the old data.
-- **Automatic endpoint failover**: primary `ukamnads.icu` and mirror `api.ukamnads.icu` serve the same data. Network errors / 5xx / 429 trigger one retry on the other domain, and the working line is remembered (stored locally) and shown in the footer. 4xx and business errors do not switch — every node would answer the same. If all fail, the app says "stats service unavailable, live reminders are unaffected".
-- An empty collection gets an explanatory empty state instead of an empty chart. Server structures may change without notice; paths are centralised in `bili/BiliStatsApi.kt`, domains in `bili/StatsEndpoint.kt`.
-- These endpoints rate-limit per IP; rapid queries may return empty data or fail, and the UI explains it in plain language.
-- You can ignore this feature entirely — it is not part of live detection and touches no local reminder data.
+- Fetched values and curve points are cached locally; reopening shows the cache with its update time, and a failed refresh keeps the old data instead of clearing existing curves.
+- Curves are written only when you view or refresh — there is no extra background polling, so a long gap between visits stays a gap rather than being backfilled.
+- Endpoint paths are centralised in `bili/BiliStatsApi.kt`; the endpoints rate-limit per IP, so rapid refreshes may return empty data or fail, and the UI explains it in plain language.
+- A failure affects only that refresh — live reminders and your follow list are untouched. You can ignore this feature entirely: it is not part of live detection and touches no local reminder data.
 
 ---
 
@@ -539,5 +563,5 @@ Things worth stating plainly:
 
 - Bugs and suggestions: [GitHub Issues](https://github.com/xyzOvO/LiveNotify/issues)
 - Changelog and older builds: [Releases](https://github.com/xyzOvO/LiveNotify/releases)
-- Bilibili stats come from the community collection at [danmakus.com](https://danmakus.com/); public endpoints are maintained by their respective platforms.
+- Bilibili stats read current values from Bilibili's official public endpoints; follower and guard history curves are accumulated on-device per day. Public endpoints are maintained by their respective platforms, and this project only calls them.
 - Avatars, icons and other artwork belong to their original authors.

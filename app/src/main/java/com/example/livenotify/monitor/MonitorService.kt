@@ -374,6 +374,10 @@ class MonitorService : Service() {
         /**
          * 启动常驻服务。返回 false 表示系统拒绝了这次启动（Android 12+ 后台启动前台服务受限、
          * 或通知权限被关），调用方必须把失败告诉用户，而不是让它静默失败。
+         *
+         * 注意：返回值 true 只代表 startForegroundService 调用没有抛异常，
+         * **不代表服务真的起来了**（系统仍可能随后把前台服务拦下）。
+         * 需要「服务是否在跑」的真实状态请看 [running]。
          */
         fun start(context: Context): Boolean = runCatching {
             ContextCompat.startForegroundService(

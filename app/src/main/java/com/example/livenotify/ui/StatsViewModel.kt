@@ -8,17 +8,18 @@ import com.example.livenotify.bili.BiliApiException
 import com.example.livenotify.bili.BiliStatsApi
 import com.example.livenotify.bili.CareerStats
 import com.example.livenotify.bili.ChannelStats
+import com.example.livenotify.bili.FansPoint
 import com.example.livenotify.bili.StatsCache
 import com.example.livenotify.bili.StatsCacheStore
-import com.example.livenotify.bili.StatsEndpoint
+import com.example.livenotify.bili.StatsHistory
+import com.example.livenotify.bili.StatsHistoryStore
+import com.example.livenotify.bili.StatsPoint
 import com.example.livenotify.bili.TrendMonth
 import com.example.livenotify.bili.UserAnalysis
 import com.example.livenotify.bili.UserEvent
 import com.example.livenotify.data.StreamerEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,12 +27,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * B 站数据页的状态。
  *
  * 关注列表只取 B 站主播——其余平台的 uid 在对方数据源里没有对应记录，
  * 列表里混进来只会让人点了没反应。
+ *
+ * 数据来源已从第三方社区站切到 B 站官方公开接口：官方只给**当前值**，
+ * 粉丝/上舰曲线由本机按天积累（[StatsHistory]）；月度趋势与生涯统计没有官方来源。
  */
 class StatsViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -40,26 +45,15 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
     /** 数据页的本地缓存：磁盘上按主播 / 按分析任务各存一份 */
     private val cache = StatsCacheStore(app.applicationContext.filesDir)
 
-    /** 数据接口当前线路，界面页脚直接显示，用户能看出自己是不是被切到了备用节点 */
+    /** 本机按天积累的粉丝 / 上舰历史，按主播分文件 */
+    private val history = StatsHistoryStore(File(app.applicationContext.filesDir, "bili-stats-history"))
+
+    /** 数据源停服后统一给用户的说明（分析与互动记录共用同一句） */
+    private val SOURCE_GONE = "原第三方数据源已停止服务，该功能暂不可用"
+
+    /** 数据接口当前线路，界面页脚直接显示；官方接口只有一套域，固定为「B站官方接口」 */
     private val _lineLabel = MutableStateFlow(BiliStatsApi.lineLabel())
     val lineLabel: StateFlow<String> = _lineLabel
-
-    init {
-        // 网络层不持有 Context；线路变化时由 ViewModel 落盘，下次启动优先试这个域
-        BiliStatsApi.onOriginChanged = { origin ->
-            _lineLabel.value = StatsEndpoint.label(origin)
-            viewModelScope.launch { runCatching { Graph.settings.setStatsApiOrigin(origin) } }
-        }
-        viewModelScope.launch {
-            val saved = runCatching { Graph.settings.current().statsApiOrigin }.getOrDefault("")
-            BiliStatsApi.setPreferredOrigin(saved.takeIf { it.isNotBlank() })
-        }
-    }
-
-    override fun onCleared() {
-        BiliStatsApi.onOriginChanged = null
-        super.onCleared()
-    }
 
     /** 关注中的 B 站主播 */
     val biliStreamers: StateFlow<List<StreamerEntity>> = dao.observeAll()
@@ -86,11 +80,13 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
     private var channelJobToken = 0
 
     /**
-     * 读取某个主播的概览、粉丝走势与生涯统计。
+     * 读取某个主播的概览与粉丝曲线。
      *
-     * 有缓存就直接展示缓存，**不再自动请求**：这个数据源是第三方社区接口，
-     * 有 IP 频率限制，来回切主播不该每次都打一遍。要最新数据得用户自己点「刷新」。
-     * 缓存不存在（第一次看这个主播）时照常请求。
+     * 官方接口只给「当前」粉丝数 / 开播状态 / 上舰数，曲线来自本机按天积累的
+     * [StatsHistory]；月度趋势与生涯统计的原数据源已永久停服，恒为空 / null。
+     *
+     * 有缓存就先展示缓存（同样用本地历史把曲线补齐），**不再自动请求**：
+     * 官方接口对 IP 有频率限制，来回切主播不该每次都打一遍。要最新数据得用户点「刷新」。
      */
     fun load(uid: Long, force: Boolean = false) {
         if (uid <= 0L) return
@@ -106,15 +102,20 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
         val token = ++channelJobToken
         viewModelScope.launch {
             val keep = _channelUi.value.takeIf { it.uid == uid }
+            // UID 是账号号；房间信息、上舰人数要的是直播间号，先从关注列表里查
+            val roomId = withContext(Dispatchers.IO) { resolveRoomId(uid) }
             if (!force) {
                 val cached = withContext(Dispatchers.IO) { cache.readChannel(uid) }
                 if (token != channelJobToken) return@launch
                 if (cached != null) {
+                    // 缓存里的曲线可能是旧的（还带着停服数据源的点位），用本地历史整体覆盖。
+                    // 这里只读不写盘：缓存里的粉丝数是上次请求时的旧值，写进去会把今天的新点冲掉。
+                    val shown = overlayHistory(uid, cached.channel)
                     _channelUi.value = ChannelUi(
                         uid = uid,
-                        channel = cached.channel,
-                        trend = cached.trend,
-                        career = cached.career,
+                        channel = shown,
+                        trend = emptyList(),
+                        career = null,
                         savedAt = cached.savedAt,
                         fromCache = true
                     )
@@ -126,56 +127,54 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                 loading = true,
                 uid = uid,
                 channel = keep?.channel,
-                trend = keep?.trend ?: emptyList(),
-                career = keep?.career,
+                trend = emptyList(),
+                career = null,
                 savedAt = keep?.savedAt ?: 0L,
                 fromCache = keep?.channel != null
             )
 
+            var fresh: ChannelStats? = null
             var firstError: String? = null
-            val result = coroutineScope {
-                val ch = async { runCatching { BiliStatsApi.channel(uid) } }
-                val tr = async { runCatching { BiliStatsApi.audienceTrend(uid) } }
-                val ca = async { runCatching { BiliStatsApi.career(uid) } }
-                Triple(ch.await(), tr.await(), ca.await())
+            try {
+                fresh = BiliStatsApi.channel(uid, roomId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                firstError = t.userMessage()
             }
             if (token != channelJobToken) return@launch
-            val fresh = result.first.getOrNull()
-            if (result.first.isFailure) firstError = result.first.exceptionOrNull()?.userMessage()
-            // 服务端偶尔只回一半字段（实测刷新时 uName/faceUrl 会是空的）：
-            // 展示用的身份信息不能因为一次残缺响应就被清掉，否则界面只剩「UID xxx」
             val prevChannel = keep?.channel
-            val channel = if (fresh != null && prevChannel != null) fresh.copy(
+            // 官方接口偶尔只回一部分（例如主播资料接口抖动）：展示用的身份信息不能因为
+            // 一次残缺响应就被清掉，否则界面只剩「UID xxx」
+            val merged = if (fresh != null && prevChannel != null) fresh.copy(
                 name = fresh.name.ifBlank { prevChannel.name },
                 faceUrl = fresh.faceUrl.ifBlank { prevChannel.faceUrl },
-                sign = fresh.sign.ifBlank { prevChannel.sign }
+                sign = fresh.sign.ifBlank { prevChannel.sign },
+                title = fresh.title.ifBlank { prevChannel.title }
             ) else fresh
-            val trend = result.second.getOrElse { emptyList() }
-            val career = result.third.getOrNull()
+            val channel = merged?.let { recordHistory(uid, it) }
             if (channel != null) {
                 val now = System.currentTimeMillis()
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        cache.writeChannel(
-                            StatsCache.ChannelEntry(now, channel, trend, career)
-                        )
+                        // 趋势 / 生涯已无数据源，缓存里也写空，别把旧缓存里的死数据再带回来
+                        cache.writeChannel(StatsCache.ChannelEntry(now, channel, emptyList(), null))
                     }
                 }
                 _channelUi.value = ChannelUi(
                     loading = false, uid = uid, channel = channel,
-                    trend = trend, career = career, savedAt = now
+                    trend = emptyList(), career = null, savedAt = now
                 )
             } else {
                 // 请求失败：旧数据留着，只在上面挂一条失败原因
-                val prev = keep?.channel
                 _channelUi.value = ChannelUi(
                     loading = false,
                     uid = uid,
-                    channel = prev,
-                    trend = if (prev != null) keep.trend else emptyList(),
-                    career = if (prev != null) keep.career else null,
+                    channel = prevChannel,
+                    trend = emptyList(),
+                    career = null,
                     savedAt = keep?.savedAt ?: 0L,
-                    fromCache = prev != null,
+                    fromCache = prevChannel != null,
                     error = firstError ?: "没有取到该主播的数据"
                 )
             }
@@ -187,6 +186,58 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
         val uid = _channelUi.value.uid
         if (uid > 0) load(uid, force = true)
     }
+
+    /**
+     * 从关注列表里取直播间的真实房间号。
+     *
+     * B 站的 anchorId 是 UID，官方直播间接口要的是房间号：
+     *  - 优先取 roomUrl（[com.example.livenotify.platform.BilibiliPlatform] 写入的就是
+     *    `live.bilibili.com/<房间号>`）；
+     *  - 退而取 displayId，但它可能与 UID 相同（当年没解析到房间号时的占位），
+     *    这种情况按「房间号未知」处理——宁可少显示昵称/上舰，也不能去查别人的房间。
+     */
+    private suspend fun resolveRoomId(uid: Long): Long {
+        val s = runCatching { dao.findByAnchor("bilibili", uid.toString()) }.getOrNull() ?: return 0L
+        if (s.roomUrl.contains("live.bilibili.com")) {
+            s.roomUrl.substringAfterLast('/').toLongOrNull()?.takeIf { it > 0L }?.let { return it }
+        }
+        val display = s.displayId.toLongOrNull() ?: return 0L
+        return if (display > 0L && display != uid) display else 0L
+    }
+
+    /**
+     * 只读本地历史，覆盖粉丝曲线（缓存命中时用）。
+     * 读盘失败就当没有历史——曲线空着也比整页报错强。
+     */
+    private suspend fun overlayHistory(uid: Long, stats: ChannelStats): ChannelStats =
+        withContext(Dispatchers.IO) {
+            val points = runCatching { history.read(uid) }.getOrDefault(emptyList())
+            stats.copy(fansHistory = points.map { FansPoint(it.dayMs, it.follower) })
+        }
+
+    /**
+     * 记下今天的粉丝 / 上舰点，再把整条曲线回填。
+     *
+     * 同一天重复加载由 [StatsHistory.upsert] 覆盖当天那个点，不会一天冒出多个点。
+     * 写盘失败只影响以后的积累，本次展示照旧——用 runCatching 兜住，别让 IO 错误
+     * 变成「数据加载失败」。
+     */
+    private suspend fun recordHistory(uid: Long, stats: ChannelStats): ChannelStats =
+        withContext(Dispatchers.IO) {
+            val today = StatsHistory.dayStart(System.currentTimeMillis())
+            val points = runCatching {
+                val merged = StatsHistory.upsert(
+                    history.read(uid),
+                    StatsPoint(dayMs = today, follower = stats.fansCount, guards = stats.guardsCount)
+                )
+                history.write(uid, merged)
+                merged
+            }.getOrElse {
+                // 写盘失败也要把已有历史展示出来
+                runCatching { history.read(uid) }.getOrDefault(emptyList())
+            }
+            stats.copy(fansHistory = points.map { FansPoint(it.dayMs, it.follower) })
+        }
 
     // ── 用户互动事件分析 ────────────────────────────────────────────
     sealed interface AnalysisUi {
@@ -222,68 +273,15 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
 
     private var analysisJob: kotlinx.coroutines.Job? = null
 
-    /** 只保留这一次的结果缓存，避免重复点「开始分析」时反复请求服务端 */
-    private var cachedKey: String? = null
-    private var cachedData: UserAnalysis? = null
-    private var cachedRange: Pair<Long, Long>? = null
-
     /**
-     * 分析某用户近 [days] 天的互动记录。
-     * 服务端按 uid 扫历史场次，属于重查询，必须由用户显式触发；
-     * 同一个「uid + 时间范围」有缓存时直接用缓存，[force] 才真的重新请求。
+     * 原第三方数据源（danmakus 系列域名）已永久停服，官方接口不提供「按用户扫历史场次」
+     * 这类数据，[analyze] / [loadRecent] 不再发请求，只把状态置为失败并说明原因。
+     * 保留签名与状态类型，是因为界面（用户页）仍在调这些函数、读这些状态。
      */
     fun analyze(userId: Long, days: Int, force: Boolean = false) {
         if (userId <= 0L) return
-        // 逐条互动记录是轻查询，顺手带上；失败不影响分析主流程
-        loadRecent(userId)
-        val key = "$userId:$days"
-        if (!force && cachedKey == key && cachedData != null) {
-            val (cf, ct) = cachedRange ?: rangeOf(days)
-            _analysis.value = AnalysisUi.Done(userId, days, cachedData!!, cf, ct)
-            return
-        }
         analysisJob?.cancel()
-        _analysis.value = AnalysisUi.Running(userId, 0, "创建分析任务…", days)
-        analysisJob = viewModelScope.launch {
-            // 固定住本次任务的 Job：回调里用它判断活跃性，避免读到已被新任务替换的字段
-            val myJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
-            try {
-                if (!force) {
-                    val cached = withContext(Dispatchers.IO) { cache.readAnalysis(userId, days) }
-                    if (cached != null && cached.userId == userId && cached.rangeDays == days) {
-                        _analysis.value = AnalysisUi.Done(
-                            userId, days, cached.data, cached.fromMs, cached.toMs,
-                            savedAt = cached.savedAt, fromCache = true
-                        )
-                        return@launch
-                    }
-                }
-                val (from, to) = rangeOf(days)
-                val data = BiliStatsApi.analyze(userId, from, to) { p, msg ->
-                    // 取消后 synchronize 请求可能稍后才回调：若任务已不活跃，别把
-                    // 状态从 Idle「复活」成 Running（belongsTo 在 uid 未变时挡不住）。
-                    if (myJob?.isActive == true) {
-                        _analysis.value = AnalysisUi.Running(userId, p, msg, days)
-                    }
-                }
-                val now = System.currentTimeMillis()
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        cache.writeAnalysis(
-                            StatsCache.AnalysisEntry(userId, days, now, from, to, data)
-                        )
-                    }
-                }
-                cachedKey = key
-                cachedData = data
-                cachedRange = from to to
-                _analysis.value = AnalysisUi.Done(userId, days, data, from, to, savedAt = now)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                _analysis.value = AnalysisUi.Failed(userId, t.userMessage(), days)
-            }
-        }
+        _analysis.value = AnalysisUi.Failed(userId, SOURCE_GONE, days)
     }
 
     /**
@@ -317,9 +315,6 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearAnalysis() {
         analysisJob?.cancel()
-        cachedKey = null
-        cachedData = null
-        cachedRange = null
         _analysis.value = AnalysisUi.Idle
         _recent.value = RecentUi.Idle
     }
@@ -340,24 +335,13 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 拉取该用户最近的互动记录。
      *
-     * 与分析任务独立：分析要扫历史场次可能失败，而逐条记录是轻查询，
-     * 两边互不拖累。结果按 ts 倒序（最近在前），同一时刻的字段来自同一条
-     * 服务端记录，不会串行错位。
+     * 数据源已停服，不再发请求：直接给失败态并写明原因，界面用同一套占位文案。
+     * 保留签名是因为用户页仍在调它。
      */
     fun loadRecent(userId: Long) {
         if (userId <= 0L) return
         recentJob?.cancel()
-        _recent.value = RecentUi.Loading(userId)
-        recentJob = viewModelScope.launch {
-            try {
-                val events = BiliStatsApi.recentEvents(userId)
-                _recent.value = RecentUi.Done(userId, events)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                _recent.value = RecentUi.Failed(userId, t.userMessage())
-            }
-        }
+        _recent.value = RecentUi.Failed(userId, SOURCE_GONE)
     }
 
     /**

@@ -4,6 +4,7 @@ import com.example.livenotify.monitor.MonitorEngine
 import com.example.livenotify.monitor.NotificationHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -80,5 +81,41 @@ class MonitorNotificationTest {
                 count = 6, lastTime = null, skip = MonitorEngine.SkipReason.NO_NETWORK
             )
         )
+    }
+
+    @Test
+    fun `标题变更通知的文案不说开播`() {
+        // 主播本来就在播，只是换了标题；写成「开播了」会让用户以为刚上播
+        val headline = NotificationHelper.titleChangeHeadline("某主播A")
+        assertEquals("某主播A 换了标题", headline)
+        assertFalse(headline.contains("开播"))
+        assertFalse(headline.contains("正在直播"))
+
+        val bigText = NotificationHelper.titleChangeBigText(
+            platformName = "示例平台",
+            newTitle = "今晚八点聊聊新版本",
+            oldTitle = "随便聊聊天",
+            roomUrl = "https://example.invalid/room/1"
+        )
+        // 展开正文要同时给出新标题和旧标题，用户才知道到底改了什么
+        assertTrue(bigText.contains("今晚八点聊聊新版本"))
+        assertTrue(bigText.contains("原标题：随便聊聊天"))
+        assertTrue(bigText.contains("点击前往直播间"))
+        assertFalse(bigText.contains("开播"))
+    }
+
+    @Test
+    fun `没有通知权限时标题通知不发送`() {
+        // 本模块单测跑在纯 JVM 上（不带 Robolectric，构造不出真实 Context），
+        // 所以这里锁的是 notifyTitleChange 的入口闸：权限/渠道关着时直接返回 false，
+        // 既不构造通知，也不该写 pendingNotify（那是开播提醒的补发队列）。
+        assertFalse(
+            NotificationHelper.titleNotifyAllowed(sessionSeed = 1_700_000_000L, canNotify = false)
+        )
+        assertTrue(
+            NotificationHelper.titleNotifyAllowed(sessionSeed = 1_700_000_000L, canNotify = true)
+        )
+        // 种子缺失时同样不发：算不出 id，也撤不掉这条通知
+        assertFalse(NotificationHelper.titleNotifyAllowed(sessionSeed = 0L, canNotify = true))
     }
 }

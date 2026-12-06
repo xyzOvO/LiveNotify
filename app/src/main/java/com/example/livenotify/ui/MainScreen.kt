@@ -15,6 +15,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -127,6 +129,7 @@ import com.example.livenotify.monitor.PollSchedule
 import com.example.livenotify.platform.PlatformRegistry
 import com.example.livenotify.update.ReleaseNotes
 import com.example.livenotify.update.UpdateApi
+import com.example.livenotify.util.AutoStartHelper
 import com.example.livenotify.util.ShareText
 import com.example.livenotify.util.Format
 import kotlinx.coroutines.delay
@@ -184,11 +187,15 @@ fun MainScreen(
     LaunchedEffect(permissionRevision) {
         canNotify = NotificationHelper.canNotify(context)
     }
+    // 空列表引导里的权限三态要跟着「回到前台」重读，否则从系统设置放权回来还显示旧值
+    var permsTick by remember { mutableStateOf(0) }
+    val batteryFree = remember(permsTick) { AutoStartHelper.isIgnoringBatteryOptimizations(context) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 canNotify = NotificationHelper.canNotify(context)
+                permsTick++
                 // 服务被系统/ROM 回收后回到前台，顺手补一次启动
                 vm.ensureMonitorRunning()
             }
@@ -202,19 +209,24 @@ fun MainScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var platformFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var liveOnly by rememberSaveable { mutableStateOf(false) }
+    /** 只看失效：主播 / 房间已不存在的卡片集中列出来，方便一次性清理 */
+    var missingOnly by rememberSaveable { mutableStateOf(false) }
     /** 分组筛选：null=全部，""=未分组，其它=组名 */
     var groupFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
     val searchFocus = remember { FocusRequester() }
-    val visible = remember(list, query, platformFilter, liveOnly, groupFilter) {
+    val visible = remember(list, query, platformFilter, liveOnly, missingOnly, groupFilter) {
         list.filter { s ->
             matchesSearchQuery(query, s.nickname, s.displayId, s.anchorId, s.note) &&
                 (platformFilter == null || s.platformId == platformFilter) &&
                 (groupFilter == null || s.group == groupFilter) &&
-                (!liveOnly || (s.enabled && s.isLive && !s.missing))
+                (!liveOnly || (s.enabled && s.isLive && !s.missing)) &&
+                matchesMissingFilter(missingOnly, s.missing)
         }
     }
-    val hasFilter = query.isNotBlank() || platformFilter != null || liveOnly || groupFilter != null
+    // 失效计数：给筛选区的徽标与「只看失效」入口提供数字，不参与过滤本身
+    val missingCount = remember(list) { list.count { it.missing } }
+    val hasFilter = query.isNotBlank() || platformFilter != null || liveOnly || missingOnly || groupFilter != null
 
     // ── 分组展开/折叠。搜索时不分组，直接平铺结果，避免分组头干扰查找 ──
     val grouped = remember(visible, searchOpen) {
@@ -228,6 +240,7 @@ fun MainScreen(
         query = ""
         platformFilter = null
         liveOnly = false
+        missingOnly = false
         groupFilter = null
     }
     // 关闭搜索 = 结束这一轮筛选：条件和面板一起清掉，避免「关了搜索但列表还是筛过的」
@@ -379,7 +392,14 @@ fun MainScreen(
                 }
 
                 if (list.isEmpty()) {
-                    item { EmptyState() }
+                    item {
+                        EmptyState(
+                            onAdd = { addInitialText = null; showAdd = true },
+                            canNotify = canNotify,
+                            batteryFree = batteryFree,
+                            onNotify = vm::notify
+                        )
+                    }
                 } else {
                     item {
                         Row(
@@ -482,6 +502,15 @@ fun MainScreen(
                                         onClick = { liveOnly = !liveOnly },
                                         label = { Text("只看直播中") }
                                     )
+                                    // 失效卡片平时混在列表里；这里给一个集中查看 / 清理的入口
+                                    FilterChip(
+                                        selected = missingOnly,
+                                        onClick = { missingOnly = !missingOnly },
+                                        label = { Text("只看失效") }
+                                    )
+                                    if (missingCount > 0) {
+                                        MissingBadge(missingCount) { missingOnly = true }
+                                    }
                                     // 分组筛选与平台筛选并列，用户不用进管理页就能切换
                                     FilterChip(
                                         selected = groupFilter == null,
@@ -764,6 +793,15 @@ internal fun matchesSearchQuery(
 }
 
 /**
+ * 「只看失效」筛选谓词。
+ *
+ * 抽成纯函数是为了能单测：失效卡片的判定（missing 字段）由检测引擎写入，
+ * UI 这里只负责「要不要参与筛选」，别再写第二套判断。
+ */
+internal fun matchesMissingFilter(missingOnly: Boolean, missing: Boolean): Boolean =
+    !missingOnly || missing
+
+/**
  * 主页顶部的一句状态。
  *
  * 跳过检测时（没网 / 「仅 Wi-Fi」下不是 Wi-Fi）这里原来仍写「N 位都很安静」，
@@ -1030,9 +1068,16 @@ private fun NoticeCard(text: String, action: String, onAction: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EmptyState() {
+private fun EmptyState(
+    onAdd: () -> Unit,
+    canNotify: Boolean,
+    batteryFree: Boolean,
+    onNotify: (String) -> Unit
+) {
     val cs = MaterialTheme.colorScheme
+    val context = LocalContext.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1057,12 +1102,66 @@ private fun EmptyState() {
         Text("还没有关注的主播", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "点「＋」添加关注，粘贴 B站 / 抖音 / 斗鱼 / 虎牙\n的直播间链接或房间号就行",
+            "粘贴 B站 / 抖音 / 斗鱼 / 虎牙的直播间链接或房间号就行",
             style = MaterialTheme.typography.bodySmall,
             color = cs.outline,
             textAlign = TextAlign.Center,
             lineHeight = 19.sp
         )
+        Spacer(Modifier.height(20.dp))
+        // 空列表不再只是说明文字：直接给出第一步动作
+        Button(
+            onClick = onAdd,
+            modifier = Modifier.heightIn(min = Dimens.MinTouch)
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("添加第一个主播")
+        }
+        Spacer(Modifier.height(18.dp))
+        // 权限三态复用设置页的判断与跳转，不在这里另写一套
+        Text(
+            "让提醒稳定送达，这三项建议都放开：",
+            style = MaterialTheme.typography.labelSmall,
+            color = cs.outline
+        )
+        Spacer(Modifier.height(2.dp))
+        FlowRow(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            PermissionHint("通知权限", if (canNotify) "已开启" else "未开启", canNotify) {
+                NotificationHelper.openNotificationSettings(context)
+            }
+            PermissionHint("电池优化", if (batteryFree) "已忽略" else "未忽略", batteryFree) {
+                if (!AutoStartHelper.requestIgnoreBatteryOptimizations(context)) {
+                    onNotify("已忽略电池优化，无需再设置")
+                }
+            }
+            // 系统没有统一入口，只能引导用户自己去系统里确认
+            PermissionHint("自启动", "需在系统里确认", null) {
+                val hit = AutoStartHelper.openAutoStartSettings(context)
+                onNotify(
+                    if (hit) "在列表里允许本应用自启动"
+                    else "已打开应用详情，在「自启动 / 后台运行」里允许本应用"
+                )
+            }
+        }
+    }
+}
+
+/** 空态里的权限小提示：ok 为 null 表示系统没有可查询的状态（自启动） */
+@Composable
+private fun PermissionHint(label: String, value: String, ok: Boolean?, onAction: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val color = when (ok) {
+        true -> cs.outline
+        false -> cs.error
+        null -> cs.outline
+    }
+    TextButton(onClick = onAction, modifier = Modifier.heightIn(min = 36.dp)) {
+        Text("$label · $value", style = MaterialTheme.typography.labelSmall, color = color)
     }
 }
 
@@ -1436,6 +1535,25 @@ private fun MoveGroupDialog(
     )
 }
 
+/** 筛选区里的失效计数徽标：数字本身就是「可以清理一下」的提示，点一下直接筛出来 */
+@Composable
+private fun MissingBadge(count: Int, onClick: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+        contentColor = MaterialTheme.colorScheme.error,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            "失效 $count",
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StreamerActionSheet(
@@ -1492,9 +1610,20 @@ private fun StreamerActionSheet(
                     style = MaterialTheme.typography.labelSmall, color = StatusColors.muted(),
                     modifier = Modifier.padding(horizontal = Dimens.SpaceM, vertical = Dimens.SpaceXS))
             }
+            if (s.missing) {
+                // 失效卡片单独说明：这一项是来清理的，不是误删正常关注
+                Text("该主播 / 房间已不存在，移除可清理列表",
+                    style = MaterialTheme.typography.labelSmall, color = StatusColors.muted(),
+                    modifier = Modifier.padding(horizontal = Dimens.SpaceM, vertical = Dimens.SpaceXS))
+            }
             // 移除是危险操作：单独分隔并以错误色突出，仍保留二次确认（在调用处）
             HorizontalDivider(modifier = Modifier.padding(vertical = Dimens.SpaceS), color = cs.outlineVariant)
-            SheetAction("移除关注", Icons.Default.Delete, onRemove, color = cs.error)
+            SheetAction(
+                if (s.missing) "移除失效主播" else "移除关注",
+                Icons.Default.Delete,
+                onRemove,
+                color = cs.error
+            )
         }
     }
 }
@@ -1564,10 +1693,17 @@ private fun AddStreamerDialog(
                         val t = text.trim()
                         if (t.isBlank()) "" else ShareText.extract(t)
                     }
-                    val detectedName = remember(extracted) {
-                        if (extracted.isBlank()) null
-                        else PlatformRegistry.detect(extracted)?.displayName
+                    val detected = remember(extracted, forced) {
+                        // 委托属性不能直接智能转换，先取一次局部值
+                        val forcedId = forced
+                        when {
+                            extracted.isBlank() -> null
+                            // 手动指定平台优先：切到「抖音」时也要能给出抖音的提示，不能只看自动识别
+                            forcedId != null -> PlatformRegistry.get(forcedId)
+                            else -> PlatformRegistry.detect(extracted)
+                        }
                     }
+                    val detectedName = detected?.displayName
                     if (initialText != null) {
                         Text(
                             "来自分享，已自动提取；确认无误再点「识别主播」",
@@ -1581,6 +1717,15 @@ private fun AddStreamerDialog(
                                 if (extracted != text.trim()) " · $extracted" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = okColor(),
+                            maxLines = 2
+                        )
+                    }
+                    // 抖音号要靠「正在直播」的页面才解析得出来；先讲清楚，别等点了识别才报错
+                    if (detected?.id == "douyin" && text.trim().length < 15) {
+                        Text(
+                            "抖音号需要主播正在直播才能解析；也可以直接粘贴直播间链接",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.outline,
                             maxLines = 2
                         )
                     }

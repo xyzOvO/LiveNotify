@@ -84,7 +84,9 @@ class SettingsRepository(private val context: Context) {
                 quietEndMin = p[Keys.QUIET_END] ?: (8 * 60),
                 quietNoNotify = p[Keys.QUIET_NO_NOTIFY] ?: true,
                 confirmTimes = p[Keys.CONFIRM_TIMES] ?: 1,
-                cooldownMin = p[Keys.COOLDOWN_MIN] ?: 10,
+                // 读盘也收敛到 1..120：老版本存过 0（不限制），若原样放行就会出现
+                // 界面写「1 分钟」、引擎按「不限制」跑的口径不一致
+                cooldownMin = (p[Keys.COOLDOWN_MIN] ?: 10).coerceIn(1, 120),
                 // DataStore 里存的是 CookieVault 密文；对外仍暴露明文，DouyinPlatform 管线不用改。
                 // decrypt 对旧明文原样返回，天然兼容升级前的配置。
                 douyinCookie = CookieVault.decrypt(p[Keys.DOUYIN_COOKIE] ?: ""),
@@ -126,7 +128,8 @@ class SettingsRepository(private val context: Context) {
         it[Keys.INTERVAL] = intervalSec.coerceIn(60, 600)
         it[Keys.MOBILE_FACTOR] = mobileFactor.coerceIn(1, 6)
         it[Keys.CONFIRM_TIMES] = confirmTimes.coerceIn(1, 3)
-        it[Keys.COOLDOWN_MIN] = cooldownMin.coerceIn(0, 120)
+        // 冷却下限 1 分钟：0（不限制）在抖动时会连着响，已被产品层面取消
+        it[Keys.COOLDOWN_MIN] = cooldownMin.coerceIn(1, 120)
     }
     suspend fun setWifiOnly(v: Boolean) = edit { it[Keys.WIFI_ONLY] = v }
     suspend fun setQuiet(enabled: Boolean, startMin: Int, endMin: Int, noNotify: Boolean) = edit {
@@ -136,7 +139,7 @@ class SettingsRepository(private val context: Context) {
         it[Keys.QUIET_NO_NOTIFY] = noNotify
     }
     suspend fun setConfirmTimes(n: Int) = edit { it[Keys.CONFIRM_TIMES] = n.coerceIn(1, 3) }
-    suspend fun setCooldownMin(n: Int) = edit { it[Keys.COOLDOWN_MIN] = n.coerceIn(0, 120) }
+    suspend fun setCooldownMin(n: Int) = edit { it[Keys.COOLDOWN_MIN] = n.coerceIn(1, 120) }
     /**
      * 写入抖音 Cookie：先用 AndroidKeyStore 加密再落盘；空串表示清除。
      * @return 是否真正落盘成功。加密失败时保留旧值并返回 false，调用方据此提示用户，
@@ -176,7 +179,8 @@ class SettingsRepository(private val context: Context) {
         it[Keys.QUIET_END] = p.quietEndMin.coerceIn(0, 1439)
         it[Keys.QUIET_NO_NOTIFY] = p.quietNoNotify
         it[Keys.CONFIRM_TIMES] = p.confirmTimes.coerceIn(1, 3)
-        it[Keys.COOLDOWN_MIN] = p.cooldownMin.coerceIn(0, 120)
+        // 备份里若带着 0（旧版本导出的），导入时抬到 1，不让「不限制」重新流回设置
+        it[Keys.COOLDOWN_MIN] = p.cooldownMin.coerceIn(1, 120)
         it[Keys.MONITOR_ENABLED] = p.monitorEnabled
         it[Keys.NOTIFY_SOUND] = p.notifySound
         it[Keys.NOTIFY_VIBRATE] = p.notifyVibrate

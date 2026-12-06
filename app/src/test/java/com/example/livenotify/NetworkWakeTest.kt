@@ -97,6 +97,31 @@ class NetworkWakeTest {
     }
 
     @Test
+    fun `唤醒时刻远大于上一轮尝试时不跳过等待`() {
+        // 系统时间被前拨：lastWakeAt 用新时钟、lastAttemptAt 还是旧时钟，差值远超一个周期。
+        // 若照「有未消费的唤醒」处理会变成没有 delay 的快循环（反复刷 DB / 通知 / widget）
+        assertFalse(
+            NetworkWake.shouldSkipWait(
+                lastWakeAt = now + 120_000L,
+                lastAttemptAt = now
+            )
+        )
+        // 恰好 60 秒仍在允许范围内；再大 1 毫秒就越界
+        assertTrue(
+            NetworkWake.shouldSkipWait(
+                lastWakeAt = now + NetworkWake.MAX_WAKE_LEAD_MS,
+                lastAttemptAt = now
+            )
+        )
+        assertFalse(
+            NetworkWake.shouldSkipWait(
+                lastWakeAt = now + NetworkWake.MAX_WAKE_LEAD_MS + 1L,
+                lastAttemptAt = now
+            )
+        )
+    }
+
+    @Test
     fun `从未网络唤醒不跳过等待`() {
         assertFalse(NetworkWake.shouldSkipWait(lastWakeAt = 0L, lastAttemptAt = 0L))
         assertFalse(NetworkWake.shouldSkipWait(lastWakeAt = 0L, lastAttemptAt = now))

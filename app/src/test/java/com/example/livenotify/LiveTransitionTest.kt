@@ -25,13 +25,64 @@ class LiveTransitionTest {
     }
 
     @Test
-    fun `轮询之间换场次仍能识别并通知`() {
-        val r = evaluateLiveTransition(
+    fun `轮询之间换场次要多确认一轮才通知`() {
+        // 第一轮只累计、不给候选：平台给的开播时刻会抖动（抖音 createTime 回退、
+        // 斗鱼返回上一场 start_time、B 站断流重连），一次抖动当换场会重响一遍
+        val first = evaluateLiveTransition(
             wasLive = true,
             previousStreak = 6,
             previousSessionKey = 100L,
             sessionKey = 200L,
             lastNotifiedLiveStart = 100L,
+            nowLive = true,
+            confirmTimes = 1
+        )
+        assertFalse(first.notificationCandidate)
+        assertFalse(first.confirmedLive)
+        assertEquals(1, first.streak)
+
+        // 第二轮：首轮未确认，isLive 仍是 false，同场次继续累计到 2 → 候选
+        val second = evaluateLiveTransition(
+            wasLive = false,
+            previousStreak = first.streak,
+            previousSessionKey = 200L,
+            sessionKey = 200L,
+            lastNotifiedLiveStart = 100L,
+            nowLive = true,
+            confirmTimes = 1
+        )
+        assertTrue(second.notificationCandidate)
+        assertTrue(second.confirmedLive)
+        assertEquals(2, second.streak)
+    }
+
+    @Test
+    fun `抖动退回已通知过的场次不撤也不重响`() {
+        // 平台时刻回退到「上次已经推送过的那一场」：保持确认态，引擎不会撤掉现有通知；
+        // 同时 alreadyNotified 让候选为 false，不会重响
+        val r = evaluateLiveTransition(
+            wasLive = true,
+            previousStreak = 3,
+            previousSessionKey = 200L,
+            sessionKey = 100L,
+            lastNotifiedLiveStart = 100L,
+            nowLive = true,
+            confirmTimes = 1
+        )
+        assertTrue(r.confirmedLive)
+        assertFalse(r.notificationCandidate)
+        assertEquals(1, r.streak)
+    }
+
+    @Test
+    fun `从未在播到在播仍按原阈值一次确认`() {
+        // 对照：首次开播不受「换场至少两轮」影响，confirmTimes = 1 时首轮即候选
+        val r = evaluateLiveTransition(
+            wasLive = false,
+            previousStreak = 0,
+            previousSessionKey = 0L,
+            sessionKey = 500L,
+            lastNotifiedLiveStart = 0L,
             nowLive = true,
             confirmTimes = 1
         )

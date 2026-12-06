@@ -11,12 +11,20 @@ package com.example.livenotify.monitor
  * - [MIN_SINCE_LAST_RUN_MS]：距上一次任意检测太近就不唤醒——刚跑完没意义；
  * - [WAKE_COOLDOWN_MS]：两次「网络唤醒」之间至少间隔这么久——挡住连续抖动。
  *
- * 时间回拨时按「允许唤醒」处理（和 PollSchedule.cooldownPassed 口径一致），
- * 避免把系统时间往回调的用户永久卡在冷却里。
+ * [shouldWake] 在时间回拨时按「允许唤醒」处理（差值变负即视为「很久没跑过」）：
+ * 提前一轮检测的代价很小。推送冷却的口径相反——宁可少提醒一次，见
+ * [PollSchedule.cooldownPassed]。
  */
 object NetworkWake {
     /** 两次网络唤醒检测之间至少 60 秒 */
     const val WAKE_COOLDOWN_MS = 60_000L
+
+    /**
+     * 唤醒相对上一轮尝试最多「领先」这么久。
+     * 正常情况一次唤醒只比上一轮尝试晚一个周期出头；差值远超 60 秒说明系统时间被前拨过
+     * （lastWakeAt 用了新时钟、lastAttemptAt 还是旧时钟），不能当成「有未消费的唤醒」。
+     */
+    const val MAX_WAKE_LEAD_MS = 60_000L
 
     /** 距上一次任意检测至少 15 秒；刚跑完就因网络抖动重跑没有意义 */
     const val MIN_SINCE_LAST_RUN_MS = 15_000L
@@ -44,11 +52,19 @@ object NetworkWake {
      * lastRunAt，循环每轮都判定「有未消费唤醒」，退化成没有 delay 的快循环，
      * 每轮刷新 DB / 通知 / 小组件。
      *
-     * lastWakeAt <= 0 表示从未唤醒，不跳过；时间回拨让 lastWakeAt 变小也不跳过，
-     * 交给正常 delay 兜底，不会把用户永久卡在「立刻重跑」里。
+     * lastWakeAt <= 0 表示从未唤醒，不跳过。
+     *
+     * 还有一个上界：只有 lastWakeAt 领先 lastAttemptAt 不超过 [MAX_WAKE_LEAD_MS] 才算
+     * 有效唤醒信号。差值大得离谱说明系统时间被前拨过（lastWakeAt 是新时钟、lastAttemptAt
+     * 还是旧时钟），若照「未消费」立刻重跑，就会变成没有 delay 的快循环，每轮刷新
+     * DB / 通知 / 小组件。时间被回拨是相反方向：差值为负，同样落到 false，交给正常
+     * delay 兜底，不会把用户永久卡在「立刻重跑」里。
      *
      * 纯函数，便于 JVM 单测。
      */
-    fun shouldSkipWait(lastWakeAt: Long, lastAttemptAt: Long): Boolean =
-        lastWakeAt > 0L && lastWakeAt > lastAttemptAt
+    fun shouldSkipWait(lastWakeAt: Long, lastAttemptAt: Long): Boolean {
+        if (lastWakeAt <= 0L) return false
+        val lead = lastWakeAt - lastAttemptAt
+        return lead in 1L..MAX_WAKE_LEAD_MS
+    }
 }

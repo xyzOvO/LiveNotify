@@ -343,6 +343,65 @@ class MonitorEngine(
                             lastError = null
                         )
 
+                        // 直播标题变更提醒。
+                        //
+                        // 判定必须拿写库**之前**的 s.title 当旧值：上面 updated 里已经把
+                        // snap.title 写进去了，用 updated.title 比较恒相等，这条提醒等于没有。
+                        //
+                        // 判定点在开播推送之前，所以用 willTryLiveNotify 代替还没产生的
+                        // notifySent：只要本轮会尝试发开播通知就跳过标题提醒，免得「开播 + 换标题」
+                        // 两条一起响。两者口径一致——同一个渠道、同一套权限，开播发不出去时
+                        // 标题通知也发不出去。
+                        val willTryLiveNotify = transition.confirmedLive && (wantsFresh || wantsRetry)
+                        // 场次种子必须与开播通知落库的口径完全一致：平台给了开播时刻就是它；
+                        // 没给（虎牙 liveStartAt=0）时沿用开播通知当时落库的兜底种子，而不是每轮
+                        // 重新取 now——否则同一场每轮都算出新 id，用户会被反复提醒，撤销也撤不掉。
+                        val titleSeed = NotificationPolicy.notifySeed(
+                            sessionKey = sessionKey,
+                            retrySince = if (sessionKey > 0L) 0L else s.lastNotifiedLiveStart,
+                            now = now
+                        )
+                        // 同场次 = 这一场确实已经发过开播通知（lastNotifiedLiveStart 就是它）。
+                        // 没发过说明用户可能还没看到这场，标题变更提醒排在开播提醒之后再说。
+                        val sessionStable = s.lastNotifiedLiveStart > 0L &&
+                            s.lastNotifiedLiveStart == titleSeed
+                        if (!suppressed && !willTryLiveNotify && sessionStable &&
+                            shouldAlertTitleChange(
+                                previousTitle = s.title,
+                                newTitle = snap.title,
+                                wasLive = s.isLive,
+                                confirmedLive = transition.confirmedLive,
+                                sessionStable = sessionStable,
+                                lastNotifiedAt = s.lastNotifiedAt,
+                                now = now,
+                                cooldownMin = cfg.cooldownMin
+                            )
+                        ) {
+                            if (NotificationHelper.notifyTitleChange(
+                                    context,
+                                    updated,
+                                    titleSeed,
+                                    s.title,
+                                    snap.title
+                                )
+                            ) {
+                                // 复用开播提醒的冷却字段：标题变更不该另开一条时间线，
+                                // 也避免为它新增 Room 列（迁移成本远大于收益）。
+                                updated = updated.copy(lastNotifiedAt = now)
+                            } else {
+                                // 发不出去只记日志，绝不写 pendingNotify*：
+                                // 那是开播提醒的补发队列，标题随时会再变，补发没有意义。
+                                AppLogger.record(
+                                    dao = db.appLogDao(),
+                                    category = AppLogger.CAT_NOTIFY,
+                                    severity = AppLogger.SEV_WARN,
+                                    message = "标题变更提醒未送达",
+                                    anchorId = s.anchorId,
+                                    platformId = s.platformId
+                                )
+                            }
+                        }
+
                         // 确认下播（wasLive=true 且 confirmedLive=false）：撤掉上一场开播通知。
                         // 单次失败/Unknown 时 confirmedLive 仍为 true，绝不会误撤正在播的通知。
                         // 用「已发过通知的场次种子」反推 id，和发通知时的 seed 口径一致。
@@ -353,6 +412,11 @@ class MonitorEngine(
                             )
                         ) {
                             NotificationHelper.cancelLiveNotification(
+                                context, s.id, s.lastNotifiedLiveStart
+                            )
+                            // 标题通知与开播通知是两个 id，撤一个不会连带另一个；
+                            // 种子 <= 0（从没发过）时 cancelTitleNotification 自己会直接返回。
+                            NotificationHelper.cancelTitleNotification(
                                 context, s.id, s.lastNotifiedLiveStart
                             )
                         }

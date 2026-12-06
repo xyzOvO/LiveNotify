@@ -47,6 +47,30 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "MainViewModel"
 
+/**
+ * 添加流程里「解析」这一步的三种失败原因。
+ *
+ * 以前三种都被报成「解析失败，未能在该链接/号码中取到主播标识」，用户分不清
+ * 到底是平台没认出来、号码输错了，还是单纯断网了。
+ */
+internal enum class ResolveFailure {
+    /** 链接 / 号码里看不出属于哪个平台 */
+    UNKNOWN_PLATFORM,
+
+    /** 平台认出来了，但这个号码或链接里没有主播标识（房间不存在 / 输错） */
+    NO_ANCHOR,
+
+    /** 解析过程中网络或接口异常，稍后重试即可 */
+    NETWORK
+}
+
+/** 解析失败文案的唯一来源；抽成纯函数便于单测，不在 UI 里散落字面量 */
+internal fun resolveFailureMessage(kind: ResolveFailure): String = when (kind) {
+    ResolveFailure.UNKNOWN_PLATFORM -> "没看出这是哪个平台，试试粘贴完整直播链接"
+    ResolveFailure.NO_ANCHOR -> "这个号码或链接里没找到主播，请检查是否输错"
+    ResolveFailure.NETWORK -> "网络不通，稍后重试"
+}
+
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val dao = Graph.db.streamerDao()
@@ -142,24 +166,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val input = ShareText.extract(raw)
         val platform = forcePlatformId?.let { PlatformRegistry.get(it) }
             ?: PlatformRegistry.detect(input)
-            ?: return AddResult.Error("无法识别平台，可粘贴直播间链接、房间号或直接粘贴分享文案")
+            ?: return AddResult.Error(resolveFailureMessage(ResolveFailure.UNKNOWN_PLATFORM))
 
         // 添加流程不经过监控引擎，需先同步最新 Cookie，避免使用进程启动时的空值/旧值。
         if (platform.id == DouyinPlatform.id) {
             DouyinPlatform.cookie = Graph.settings.current().douyinCookie
         }
 
+        // 三种失败各说各的：认不出平台 / 号码里没有主播 / 网络不通
         val anchorId = try {
             platform.resolve(input)
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            null
-        } ?: return AddResult.Error(
-                if (platform.id == "douyin")
-                    "解析失败。抖音建议直接粘贴直播间链接，或把 App 分享出来的整段文案粘进来"
-                else "解析失败，未能在该链接/号码中取到主播标识"
-            )
+            Log.w(TAG, "resolve failed for ${platform.id}: ${t.message}")
+            return AddResult.Error(resolveFailureMessage(ResolveFailure.NETWORK))
+        } ?: return AddResult.Error(resolveFailureMessage(ResolveFailure.NO_ANCHOR))
 
         if (dao.findByAnchor(platform.id, anchorId) != null) {
             return AddResult.Error("该主播已在关注列表中")
@@ -222,14 +244,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (dao.insert(f) == -1L) null else f
         } ?: return AddResult.Error("该主播已在关注列表中")
         val monitoring = settings.value.monitorEnabled
+        // start 只代表「调起服务」没抛异常，返回值 false 时必须说清楚，不能算作添加成功
+        var started = false
         if (monitoring) {
-            MonitorService.start(getApplication())
+            started = MonitorService.start(getApplication())
             // 常驻通知里的「共 N 位」要立刻跟上，否则要等下一轮轮询才变
             MonitorService.refresh(getApplication())
         }
         // 监控关闭时得说清楚，否则用户会以为加上了就会自动提醒
-        _toast.value = if (monitoring) "已关注 ${fresh.nickname}"
-        else "已关注 ${fresh.nickname}，但后台检测已关闭，不会自动提醒"
+        _toast.value = when {
+            !monitoring -> "已关注 ${fresh.nickname}，但后台检测已关闭，不会自动提醒"
+            !started -> "已关注 ${fresh.nickname}，但后台检测没能启动，请检查自启动/后台运行权限"
+            else -> "已关注 ${fresh.nickname}"
+        }
         // 命中配置就排队弹一句，落款用接口返回的真实昵称
         EasterEggs.find(fresh.platformId, fresh.anchorId, fresh.displayId, fresh.nickname)?.let { hit ->
             _egg.value = hit.copy(nickname = fresh.nickname)
@@ -461,8 +488,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun remove(s: StreamerEntity) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
         editStreamers { dao.deleteById(s.id) }
-        MonitorService.refreshIfRunning(getApplication())
+        // 删掉的关注不该还在通知栏挂着上一场的提醒：按已落库的场次反推通知 id 再撤掉
+        NotificationHelper.cancelLiveNotification(ctx, s.id, s.lastNotifiedLiveStart)
+        NotificationHelper.cancelTitleNotification(ctx, s.id, s.lastNotifiedLiveStart)
+        MonitorService.refreshIfRunning(ctx)
     }
 
     /**
@@ -489,7 +520,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 )
             }
-            MonitorService.refreshIfRunning(getApplication())
+            // 暂停 = 不再提醒：这场已经推出去的开播提醒也从通知栏撤掉
+            val ctx = getApplication<Application>()
+            NotificationHelper.cancelLiveNotification(ctx, s.id, s.lastNotifiedLiveStart)
+            NotificationHelper.cancelTitleNotification(ctx, s.id, s.lastNotifiedLiveStart)
+            MonitorService.refreshIfRunning(ctx)
             return null
         }
 
@@ -524,7 +559,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun restore(s: StreamerEntity) = viewModelScope.launch {
         val ok = editStreamers { dao.insert(s.copy(id = 0)) != -1L }
-        if (ok) MonitorService.refreshIfRunning(getApplication())
+        if (ok) {
+            MonitorService.refreshIfRunning(getApplication())
+        } else {
+            // 插入被唯一索引挡下 = 撤销期间这位主播已经被别处重新加回来了，别让 UI 静默无反应
+            _toast.value = "该主播已在关注列表中"
+        }
     }
 
     fun setMonitorEnabled(enabled: Boolean) = viewModelScope.launch {

@@ -18,6 +18,37 @@ object NotificationPolicy {
     private const val POSITIVE_INT_MASK = 0x7FFFFFFFL
 
     /**
+     * 标题通知相对开播通知的 id 域偏移，取质数 7919。
+     *
+     * 为什么必须是质数且足够大：id 由 `streamerId * 31 + sessionSeed` 线性混合而来，
+     * 若偏移是 31 的倍数（或与混合系数有公因子），不同主播的「开播 / 换标题」两条通知
+     * 会在取模后成对位移，反而更容易撞同一 id——那会让标题变更把开播通知覆盖掉
+     * （只改文字不响铃，正是 issue #3 的翻版）。7919 与 31 互质，把一个主播的两条
+     * 通知稳定分到两个互不重叠的 id 区间。
+     */
+    private const val TITLE_ID_OFFSET = 7919L
+
+    /**
+     * 标题变更通知 id。
+     *
+     * 语义：**同一主播同一场次只有一条标题通知**。第一次变更用新 id 发出来（响铃），
+     * 同一场次再变时 id 不变，系统按「更新已有通知」处理，通知栏里始终只有一条，
+     * 不会堆成一列同名条目；再次响铃的节奏由引擎层的冷却（lastNotifiedAt）控制。
+     *
+     * 与 [liveNotificationId] 同参数时必然不同 id：否则开播提醒会被「换标题」
+     * 当成同一条更新掉，用户听到的只有一次提示。
+     */
+    fun titleNotificationId(streamerId: Long, sessionSeed: Long): Int {
+        val mixed = streamerId * 31L + sessionSeed + TITLE_ID_OFFSET
+        val positive = (mixed and POSITIVE_INT_MASK).toInt()
+        if (positive != MONITOR_ID) return positive
+        // 撞上常驻通知会被它覆盖（或被它覆盖），再挪一个偏移量；
+        // 挪完仍是 1 的概率可以忽略，但仍兜一次底，保证返回值恒定不等于 MONITOR_ID。
+        val shifted = ((mixed + TITLE_ID_OFFSET) and POSITIVE_INT_MASK).toInt()
+        return if (shifted == MONITOR_ID) MONITOR_ID + 1 else shifted
+    }
+
+    /**
      * 开播通知 id。
      *
      * sessionSeed 是当前直播场次的稳定标识：优先用平台给的开播时刻，

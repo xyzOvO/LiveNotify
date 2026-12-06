@@ -137,13 +137,17 @@ private fun DetectTuningCard(settings: Settings, vm: MainViewModel) {
             onChange = { vm.setConfirmTimes(it.roundToInt()) }
         )
         ItemDivider()
+        // 冷却下界 1 分钟：0（不限制）会让平台时刻抖动时连着响，已取消这个选项。
+        // 读到的旧值若仍是 0，这里按 1 展示和下发送，避免文案与引擎行为不一致。
+        val cooldown = settings.cooldownMin.coerceIn(1, 60)
         SliderSetting(
             title = "同一主播提醒间隔",
-            valueText = if (settings.cooldownMin == 0) "不限制" else "${settings.cooldownMin} 分钟",
-            value = settings.cooldownMin.toFloat(),
-            range = 0f..60f,
+            valueText = "$cooldown 分钟",
+            value = cooldown.toFloat(),
+            range = 1f..60f,
             steps = 11,
-            subtitle = "这段时间内同一位主播不会再次提醒；0 表示不限制。",
+            subtitle = "这段时间内同一位主播不会再次提醒；最短 1 分钟，" +
+                "没有「不限制」——平台偶发抖动时那等于连着响。",
             onChange = { vm.setCooldownMin(it.roundToInt()) }
         )
     }

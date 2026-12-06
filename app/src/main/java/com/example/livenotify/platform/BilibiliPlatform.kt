@@ -4,6 +4,7 @@ import com.example.livenotify.net.Http
 import com.example.livenotify.net.RateLimiter
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
+import java.io.IOException
 
 /**
  * B 站：使用官方公开直播接口，免登录、无需 Cookie。
@@ -36,11 +37,19 @@ object BilibiliPlatform : LivePlatform {
         return s.matches(Regex("^\\d{1,12}$"))
     }
 
+    /**
+     * 解析房间号 / 链接 → uid。
+     *
+     * 返回值约定：null = 这个输入里确实取不到主播标识（房间不存在、链接不对）；
+     * 网络 / 接口异常则抛出，由调用方区分成「网络稍后重试」。
+     */
     override suspend fun resolve(raw: String): String? {
         var target = raw.trim()
         if (target.startsWith("http", true)) {
             if (target.contains("b23.tv", true)) {
-                target = Http.finalUrl(target, limiter) ?: return null
+                // finalUrl 只在网络 / 跳转失败时返回 null：这属于「网络不通」，
+                // 不能当成「链接里没有主播」——否则用户断网时会被叫去检查输入。
+                target = Http.finalUrl(target, limiter) ?: throw IOException("b23.tv 短链跳转失败")
             }
             Regex("""space\.bilibili\.com/(\d+)""").find(target)
                 ?.groupValues?.get(1)?.let { return it }
@@ -52,19 +61,25 @@ object BilibiliPlatform : LivePlatform {
         return null
     }
 
+    /**
+     * 房间号 → uid。
+     *
+     * 只有「接口明确说这个房间不存在」才返回 null；网络异常（IOException / 超时）与
+     * 解析不了响应体时**向上抛**，与本项目其它平台 fetch 的口径一致：
+     * 业务失败可提示「没找到主播」，网络失败要提示「稍后重试」，两者不能混成一句。
+     */
     private suspend fun roomIdToUid(roomId: String): String? {
-        return try {
-            val body = Http.getJson("$API_ROOM_INFO?room_id=$roomId", limiter)
-            val root = JSONObject(body)
-            if (root.optInt("code", -1) != 0) return null
-            val data = root.optJSONObject("data") ?: return null
-            val uid = data.optLong("uid", 0L)
-            if (uid == 0L) null else uid.toString()
-        } catch (ce: CancellationException) {
-            throw ce
+        val body = Http.getJson("$API_ROOM_INFO?room_id=$roomId", limiter)
+        val root = try {
+            JSONObject(body)
         } catch (t: Throwable) {
-            null
+            // 房间不存在时接口可能返回错误页 / 空体：这里算业务失败，不当网络异常
+            return null
         }
+        if (root.optInt("code", -1) != 0) return null
+        val data = root.optJSONObject("data") ?: return null
+        val uid = data.optLong("uid", 0L)
+        return if (uid == 0L) null else uid.toString()
     }
 
     override suspend fun fetch(anchorIds: List<String>): List<Outcome> {

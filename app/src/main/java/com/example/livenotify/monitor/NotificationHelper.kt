@@ -278,6 +278,133 @@ object NotificationHelper {
         }
     }
 
+    /**
+     * 标题正文的长度上限。
+     *
+     * 通知栏展开也只有两行多一点，bigText 再长会被系统按行截断并补省略号，
+     * 反而把「旧标题」那一行挤没掉。这里先自己截一刀，保证关键信息都在可见范围内。
+     */
+    private const val TITLE_TEXT_LIMIT = 120
+
+    /** 超长标题保留前 [limit] - 1 个字符加一个省略号，避免系统二次截断吃掉整段 */
+    internal fun truncateTitle(raw: String, limit: Int = TITLE_TEXT_LIMIT): String =
+        if (raw.length <= limit) raw else raw.take((limit - 1).coerceAtLeast(0)) + "…"
+
+    /**
+     * 标题变更通知的入口闸，抽成纯函数供单测覆盖。
+     *
+     * 两个条件缺一不可：种子必须 > 0（否则算不出也撤不掉这条通知），
+     * 且 [canNotify] 为真（应用级总开关 + 「开播提醒」渠道都没被关）。
+     * 单独抽出来是因为本模块单测不带 Robolectric，构造不出真实 Context，
+     * 只能把这段判定从 [notifyTitleChange] 里剥离出来锁住。
+     */
+    internal fun titleNotifyAllowed(sessionSeed: Long, canNotify: Boolean): Boolean =
+        sessionSeed > 0L && canNotify
+
+    /**
+     * 标题变更通知的标题文案。
+     *
+     * 措辞必须和开播提醒区分开：说「XX 开播了」会让用户以为刚上播、点进去发现已经在播很久了。
+     * 这里只说「换了标题」，与 [liveHeadline] 的「开播了 / 正在直播」互斥。
+     */
+    internal fun titleChangeHeadline(displayName: String): String = "$displayName 换了标题"
+
+    /**
+     * 标题变更通知的展开正文：平台 · 新标题 / 原标题 / 跳转提示。
+     *
+     * 带一行旧标题是这条通知唯一比「看一眼 App」多出来的信息——用户据此判断
+     * 是「改成了更有意思的标题」还是「只是运营改了个错别字」，再决定要不要点进去。
+     */
+    internal fun titleChangeBigText(
+        platformName: String,
+        newTitle: String,
+        oldTitle: String,
+        roomUrl: String
+    ): String = buildString {
+        append(platformName)
+        append(" · ")
+        append(truncateTitle(normalizeTitle(newTitle)))
+        append('\n').append("原标题：").append(truncateTitle(normalizeTitle(oldTitle)))
+        append('\n').append(openUrlHint(roomUrl))
+    }
+
+    /**
+     * 标题变更提醒：同一主播同一场次复用同一条通知，首次变更响铃，之后再变只在原地改字。
+     *
+     * 渠道、图标、优先级、canNotify 检查全部复用开播提醒那一套——**不新建渠道**：
+     * 用户已经按「开播提醒」这个渠道调过铃声/免打扰，多一个渠道等于把设置拆成两半，
+     * 关了一个还会被另一个骚扰。免打扰/静音/声音这些也不在这里判断，引擎层已经处理完，
+     * 与 [notifyLive] 的分工保持一致。
+     *
+     * 仅实际发布后返回 true；返回 false 时调用方只记日志，**不要**写 pendingNotify*，
+     * 那是开播提醒的补发队列，标题变更补发没有意义（标题可能又变了）。
+     */
+    fun notifyTitleChange(
+        context: Context,
+        streamer: StreamerEntity,
+        sessionSeed: Long,
+        oldTitle: String,
+        newTitle: String
+    ): Boolean {
+        if (!titleNotifyAllowed(sessionSeed, canNotify(context))) return false
+
+        val notificationId = NotificationPolicy.titleNotificationId(streamer.id, sessionSeed)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(streamer.roomUrl)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            notificationId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val platformName = PlatformRegistry.get(streamer.platformId)?.displayName ?: streamer.platformId
+        // 引擎传进来的是已落库的最新昵称；库里可能残留假名，仍走同一个兜底规则
+        val displayName = pickDisplayName("", streamer.nickname).ifBlank { "主播" }
+        val shownNew = truncateTitle(normalizeTitle(newTitle))
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_LIVE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(titleChangeHeadline(displayName))
+            .setContentText(shownNew)
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    titleChangeBigText(platformName, newTitle, oldTitle, streamer.roomUrl)
+                )
+            )
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            // 首次变更必须响：同一 id 的「更新」默认可能静默，这里显式关掉 onlyAlertOnce。
+            // 之后再响的节奏由引擎冷却控制，不靠这个开关压。
+            .setOnlyAlertOnce(false)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    /**
+     * 撤掉标题变更通知。
+     *
+     * 种子 <= 0 直接返回：算不出 id，也没有「上一场」可撤（与 [cancelLiveNotification] 同口径）。
+     * 确认下播、删除主播、暂停检测时都要调它，否则通知栏会留下一条指向已结束场次的旧标题。
+     */
+    fun cancelTitleNotification(context: Context, streamerId: Long, sessionSeed: Long) {
+        if (sessionSeed <= 0L) return
+        runCatching {
+            NotificationManagerCompat.from(context)
+                .cancel(NotificationPolicy.titleNotificationId(streamerId, sessionSeed))
+        }
+    }
+
     /** 发送测试通知；返回 false 表示通知权限未开启（调用方据此提示用户，别静默失败） */
     fun testNotification(context: Context): Boolean {
         if (!canNotify(context)) return false

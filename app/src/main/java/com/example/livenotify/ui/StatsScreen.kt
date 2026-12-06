@@ -1,7 +1,5 @@
 package com.example.livenotify.ui
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -68,9 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
-import com.example.livenotify.bili.BiliStatsApi
 import com.example.livenotify.bili.CareerStats
 import com.example.livenotify.bili.ChannelStats
 import com.example.livenotify.bili.DayStat
@@ -89,10 +85,11 @@ import java.util.Locale
  * B 站数据页。
  *
  * 两块内容：
- *  - 粉丝走势：主播的粉丝数历史 + 月度互动观众/付费趋势 + 生涯统计
- *  - 互动事件：分析某个用户（观众）在各直播间的互动行为
+ *  - 粉丝走势：粉丝 / 舰长的当前值 + 本机按天累积的历史曲线
+ *  - 互动事件：原数据源已停止服务，只保留界面，不再请求数据
  *
- * 数据全部来自第三方公开统计，不涉及任何账号登录态。
+ * 当前值来自 B 站官方公开接口；历史曲线由本机按天记录累积，换设备或清除数据后重新开始。
+ * 月度观众趋势、生涯统计、互动明细依赖弹幕级数据，已经取不到了，界面上如实说明。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -241,14 +238,13 @@ private fun ChannelTab(
             item { FreshnessBar(ui, onRetry) }
             item { ChannelHead(ui.channel, ui.career?.firstLiveAt.orEmpty()) }
             item { FansCard(ui.channel.fansHistory, ui.channel.fansCount) }
-            if (ui.trend.isNotEmpty()) {
-                item { TrendCard(ui.trend) }
-            }
-            ui.career?.let { c -> item { CareerCard(c) } }
+            // 趋势与生涯的原数据源已停服：卡片照常出现，由卡内空态说明「没有」，而不是让整块消失
+            item { TrendCard(ui.trend) }
+            item { CareerCard(ui.career) }
             item {
                 Column(modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)) {
                     Text(
-                        BiliStatsApi.SOURCE_NOTE,
+                        "粉丝与舰长的当前值来自 B 站官方公开接口；月度观众趋势、生涯统计与互动明细所需的弹幕级数据已无来源。",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.outline.copy(alpha = 0.7f)
                     )
@@ -386,15 +382,39 @@ private fun ChannelHead(ch: ChannelStats, firstLiveAt: String) {
             }
         }
         Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCell(
-                "粉丝",
-                fmtCount(ch.fansCount.toLong()),
-                Modifier.weight(1f),
-                caption = snapAt?.let { "截至 $it" } ?: "当前值"
-            )
-            StatCell("场次", fmtCount(ch.liveCount), Modifier.weight(1f), caption = "生涯累计")
-            StatCell("总收入", fmtMoney(ch.totalIncome), Modifier.weight(1f), caption = "生涯累计")
+        // 舰长 0 不占位：与其写「舰长 0」，不如整项不出现；有值时和粉丝同组同风格
+        val showGuards = ch.guardsCount > 0
+        if (showGuards) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatCell(
+                    "粉丝",
+                    fmtCount(ch.fansCount.toLong()),
+                    Modifier.weight(1f),
+                    caption = snapAt?.let { "截至 $it" } ?: "当前值"
+                )
+                StatCell(
+                    "舰长",
+                    fmtCount(ch.guardsCount.toLong()),
+                    Modifier.weight(1f),
+                    caption = "当前值"
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatCell("场次", fmtCount(ch.liveCount), Modifier.weight(1f), caption = "生涯累计")
+                StatCell("总收入", fmtMoney(ch.totalIncome), Modifier.weight(1f), caption = "生涯累计")
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatCell(
+                    "粉丝",
+                    fmtCount(ch.fansCount.toLong()),
+                    Modifier.weight(1f),
+                    caption = snapAt?.let { "截至 $it" } ?: "当前值"
+                )
+                StatCell("场次", fmtCount(ch.liveCount), Modifier.weight(1f), caption = "生涯累计")
+                StatCell("总收入", fmtMoney(ch.totalIncome), Modifier.weight(1f), caption = "生涯累计")
+            }
         }
         // 数字不标口径等于没说：这里讲清楚「生涯」从哪天开始算
         val firstLive = firstLiveAt.take(10)
@@ -431,12 +451,12 @@ private fun FansCard(points: List<FansPoint>, current: Int) {
         if (points.size >= 2) {
             val spanDays = ((points.last().at - points.first().at) / 86_400_000L).coerceAtLeast(0L)
             Text(
-                "当前采集区间：共 ${points.size} 个采样点、跨 $spanDays 天",
+                "本机记录区间：共 ${points.size} 个采样点、跨 $spanDays 天",
                 style = MaterialTheme.typography.labelSmall,
                 color = cs.outline
             )
             Text(
-                "数据覆盖取决于社区采集范围",
+                "曲线由本机按天记录累积，换设备或清除数据后会重新开始",
                 style = MaterialTheme.typography.labelSmall,
                 color = cs.outline.copy(alpha = 0.7f)
             )
@@ -450,7 +470,7 @@ private fun FansCard(points: List<FansPoint>, current: Int) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "社区尚未采集到该主播的粉丝历史。\n数据覆盖取决于社区采集范围。",
+                    "本机还没有该主播的粉丝历史。\n曲线由本机按天记录累积，多来几次才会形成走势。",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.outline,
                     textAlign = TextAlign.Center
@@ -504,6 +524,12 @@ private fun TrendCard(months: List<TrendMonth>) {
             style = MaterialTheme.typography.labelSmall,
             color = cs.outline
         )
+        // 没有数据时不留空白图：说明清楚是「数据源没了」，不是「还没加载出来」
+        if (recent.isEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            UnavailableNote("月度观众趋势需要弹幕级数据，原数据源已停止服务，本机暂无法提供。")
+            return@SectionCard
+        }
         if (recent.size >= 2) {
             Text(
                 "统计最近 ${recent.size} 个月：${recent.first().month} ~ ${recent.last().month}",
@@ -565,12 +591,19 @@ private fun TrendCard(months: List<TrendMonth>) {
 }
 
 @Composable
-private fun CareerCard(c: CareerStats) {
+private fun CareerCard(c: CareerStats?) {
     val cs = MaterialTheme.colorScheme
-    val first = c.firstLiveAt.take(10)
-    val last = c.lastLiveAt.take(10)
     SectionCard {
         Text("生涯统计", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        // 原数据源停服后这块不再有新数据：有值照旧渲染，没值就说明原因，不摆一排 0
+        val stats = c
+        if (stats == null) {
+            Spacer(Modifier.height(8.dp))
+            UnavailableNote("生涯统计依赖已停止服务的数据源，暂不可用。")
+            return@SectionCard
+        }
+        val first = stats.firstLiveAt.take(10)
+        val last = stats.lastLiveAt.take(10)
         // 这一行就是口径：下面是整段直播生涯的累计，不是某段时间
         Text(
             buildString {
@@ -583,13 +616,13 @@ private fun CareerCard(c: CareerStats) {
         )
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCell("开播场次", fmtCount(c.liveCount.toLong()), Modifier.weight(1f))
-            StatCell("活跃天数", fmtCount(c.activeDays.toLong()), Modifier.weight(1f))
+            StatCell("开播场次", fmtCount(stats.liveCount.toLong()), Modifier.weight(1f))
+            StatCell("活跃天数", fmtCount(stats.activeDays.toLong()), Modifier.weight(1f))
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatCell("总时长", fmtDuration(c.liveSeconds), Modifier.weight(1f))
-            StatCell("弹幕总量", fmtCount(c.danmaku), Modifier.weight(1f))
+            StatCell("总时长", fmtDuration(stats.liveSeconds), Modifier.weight(1f))
+            StatCell("弹幕总量", fmtCount(stats.danmaku), Modifier.weight(1f))
         }
     }
 }
@@ -622,10 +655,15 @@ private fun UserTab(vm: StatsViewModel, defaultUid: Long, line: String) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            UnavailableNote(
+                "互动事件（发言 / 送礼 / 上舰）需要实时弹幕采集，原数据源已停止服务；这里只保留界面，不再请求数据。"
+            )
+        }
+        item {
             SectionCard {
                 Text("用户互动", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "填一个 B 站 UID（你自己的或任意观众），统计他在各直播间的发言、送礼、上舰与活跃轨迹。",
+                    "填一个 B 站 UID（你自己的或任意观众）。该分析依赖实时弹幕采集，目前不可用。",
                     style = MaterialTheme.typography.labelSmall,
                     color = cs.outline
                 )
@@ -640,7 +678,7 @@ private fun UserTab(vm: StatsViewModel, defaultUid: Long, line: String) {
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 不提供「全部」：跨度拉到 5 年以上时服务端会 504，2 年是实测能稳定返回的上限
+                    // 数据源停服后不再有「全部」这种取舍：时间段只影响将来恢复后的请求范围
                     listOf(30 to "30 天", 90 to "90 天", 365 to "1 年", 730 to "2 年").forEach { (d, label) ->
                         PickerChip(text = label, selected = rangeDays == d, onClick = { rangeDays = d })
                     }
@@ -678,6 +716,7 @@ private fun UserTab(vm: StatsViewModel, defaultUid: Long, line: String) {
                         Text(a.message, style = MaterialTheme.typography.bodySmall, color = cs.error)
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
+                            enabled = false,
                             onClick = {
                                 val uid = uidText.toLongOrNull() ?: 0L
                                 if (uid > 0L) vm.analyze(uid, rangeDays)
@@ -687,7 +726,8 @@ private fun UserTab(vm: StatsViewModel, defaultUid: Long, line: String) {
 
                     else -> {
                         OutlinedButton(
-                            enabled = (uidText.toLongOrNull() ?: 0L) > 0L,
+                            // 数据源已停服：入口保留原样，但不再发起请求
+                            enabled = false,
                             onClick = {
                                 val uid = uidText.toLongOrNull() ?: 0L
                                 // 已有结果时按钮是「重新分析」，必须绕过缓存重新请求
@@ -733,7 +773,7 @@ private fun UserTab(vm: StatsViewModel, defaultUid: Long, line: String) {
             } else {
                 item {
                     Text(
-                        "社区尚未采集到该用户的互动记录，数据覆盖取决于社区采集范围。",
+                        "原数据源已停止服务，这里不再请求互动记录。",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.outline
                     )
@@ -784,41 +824,36 @@ private fun UserTab(vm: StatsViewModel, defaultUid: Long, line: String) {
  * 对齐，内容再长也不会把时间挤歪——这是「不错位」的关键。
  */
 /**
- * 互动事件页的鸣谢与线路说明。
- * 文案只讲事实：数据由社区客户端采集，覆盖范围取决于采集，不是官方全量。
- * 文档地址跟当前线路同源，主域不可用时备用域的 swagger 一样能打开。
+ * 数据来源说明。
+ *
+ * 只讲现在成立的事实：当前值来自 B 站官方公开接口，历史曲线本机累积；
+ * 弹幕级统计（月度趋势 / 生涯 / 互动明细）的原数据源已永久停止服务。
+ * 已停服站点的名字与文档链接一律不再出现——留着一个点不开的地址只会误导。
  */
 @Composable
 private fun CreditCard(line: String) {
     val cs = MaterialTheme.colorScheme
-    val context = LocalContext.current
-    val docs = BiliStatsApi.docsUrl()
     Column {
         Spacer(Modifier.height(6.dp))
         Text(
-            "鸣谢 danmakus.com：本页数据来自社区客户端采集并开放的公开统计接口，数据覆盖取决于社区采集范围，非 B 站官方数据。",
+            "数据来自 B 站官方公开接口。粉丝与舰长的历史曲线由本机按天记录累积，换设备或清除数据后会重新开始。",
             style = MaterialTheme.typography.labelSmall,
             color = cs.outline.copy(alpha = 0.7f)
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "接口文档 · 当前线路：$line",
+            "月度观众趋势、生涯统计与互动明细所需的弹幕级数据，原数据源已停止服务，暂无法提供。",
             style = MaterialTheme.typography.labelSmall,
             color = cs.outline.copy(alpha = 0.7f)
         )
-        Text(
-            docs,
-            style = MaterialTheme.typography.labelSmall,
-            color = cs.primary,
-            modifier = Modifier.clickable {
-                runCatching {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(docs))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                }
-            }
-        )
+        if (line.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "当前接口线路：$line",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.outline.copy(alpha = 0.7f)
+            )
+        }
     }
 }
 
@@ -1260,6 +1295,26 @@ private fun BarsChart(
 }
 
 // ── 通用小组件 ──────────────────────────────────────────────────────────
+
+/**
+ * 说明性空态：这块数据「没有来源」，不是加载中、也不是加载失败。
+ *
+ * 底色与 StatCell 同级，避免为了一个空状态引入新的组件风格。
+ */
+@Composable
+private fun UnavailableNote(text: String) {
+    val cs = MaterialTheme.colorScheme
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = cs.outline,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(cs.surfaceVariant.copy(alpha = 0.35f))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    )
+}
 
 @Composable
 private fun SectionCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {

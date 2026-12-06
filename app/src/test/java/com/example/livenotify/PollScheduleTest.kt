@@ -170,21 +170,22 @@ class PollScheduleTest {
         )
     }
 
-    // ── 推送冷却：系统时间被改动时不能把提醒卡死 ──
+    // ── 推送冷却：下限 1 分钟；时间戳错位时宁可少提醒一次 ──
 
     @Test
     fun `冷却按分钟生效`() {
         val now = 10_000_000L
         assertFalse(PollSchedule.cooldownPassed(now - 5 * 60_000L, now, 10))
         assertTrue(PollSchedule.cooldownPassed(now - 10 * 60_000L, now, 10))
-        assertTrue("0 分钟表示不限制", PollSchedule.cooldownPassed(now - 1L, now, 0))
+        assertTrue("0 只作为旧数据的兜底，按不限制作解", PollSchedule.cooldownPassed(now - 1L, now, 0))
         assertTrue("从未推送过", PollSchedule.cooldownPassed(0L, now, 10))
     }
 
     @Test
-    fun `系统时间被调回时按已冷却处理`() {
+    fun `系统时间被调回时视为冷却未过`() {
         val now = 10_000_000L
-        // 上次推送的时间戳落在「未来」：差值负数。若不加处理会一直不提醒
-        assertTrue(PollSchedule.cooldownPassed(now + 3 * 3_600_000L, now, 10))
+        // 上次推送的时间戳落在「未来」：差值负数，说明系统时间被回拨过。
+        // 宁可少提醒一次，也不要因为时间戳错位而连响；同场次还有 lastNotifiedLiveStart 兜底
+        assertFalse(PollSchedule.cooldownPassed(now + 3 * 3_600_000L, now, 10))
     }
 }

@@ -101,15 +101,16 @@ object PollSchedule {
     /**
      * 同一主播的推送冷却是否已过。
      *
-     * 用「现在 - 上次推送」直接比较时，用户把系统时间往回调会让差值变成负数，
-     * 于是要等到真实时间追上那个「未来的上次推送」才恢复提醒——可能几小时。
-     * 时间被调过就当冷却已过：同一场次还有 lastNotifiedLiveStart 兜着，不会重复推。
+     * [lastNotifiedAt] 落在「未来」（[now] - lastNotifiedAt 为负）说明系统时间被回拨过。
+     * 这种情况一律按「冷却未过」返回 false：宁可少提醒一次，也不要因为时间戳错位而连响；
+     * 同一场次仍有 lastNotifiedLiveStart 兜底，不会把同一场重复推一遍。
+     * （[cooldownMin] <= 0 的历史兜底保留：老备份里可能存着 0，按不限制作解。）
      */
     fun cooldownPassed(lastNotifiedAt: Long, now: Long, cooldownMin: Int): Boolean {
         if (cooldownMin <= 0) return true
         if (lastNotifiedAt <= 0L) return true
         val since = now - lastNotifiedAt
-        if (since < 0L) return true
+        if (since < 0L) return false
         return since >= cooldownMin * 60_000L
     }
 

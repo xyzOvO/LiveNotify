@@ -204,4 +204,53 @@ class NotificationPolicyTest {
             NotificationPolicy.liveNotificationId(42L, secondSeed)
         )
     }
+
+    @Test
+    fun `标题通知 id 与开播通知 id 同参数必然不同`() {
+        // 同 id 会让「换标题」把开播通知当成更新掉：只改文字，不响铃（issue #3 的翻版）
+        val paramSets = listOf(
+            1L to 1_700_000_000L,
+            42L to 1_700_000_000L,
+            42L to 0L,
+            9_999L to 1_700_000_123L
+        )
+        for ((streamerId, seed) in paramSets) {
+            assertNotEquals(
+                "streamer=$streamerId seed=$seed 的两条通知必须落在不同 id",
+                NotificationPolicy.liveNotificationId(streamerId, seed),
+                NotificationPolicy.titleNotificationId(streamerId, seed)
+            )
+        }
+    }
+
+    @Test
+    fun `标题通知 id 不会占用常驻通知 id`() {
+        // 第一组参数是刻意凑出来的：`streamerId * 31 + seed + 偏移` 恰好等于 2^31 + 1，
+        // 掩码后正好落在常驻 id=1 上。这里若没有「相等则再偏移一次」的兜底，断言就会挂，
+        // 所以它验证的是兜底分支真的走到了，而不是只测普通输入。
+        val collidingSeed = 2_147_475_699L
+        val ids = listOf(
+            NotificationPolicy.titleNotificationId(1L, collidingSeed),
+            NotificationPolicy.titleNotificationId(1L, 1_700_000_000L),
+            NotificationPolicy.titleNotificationId(42L, 0L)
+        )
+        for (id in ids) {
+            assertNotEquals(NotificationPolicy.MONITOR_ID, id)
+            assertTrue("标题通知 id 必须为正数，实际 $id", id > 0)
+        }
+    }
+
+    @Test
+    fun `标题通知 id 同参数稳定可复现`() {
+        // 同一场次每次都要算回同一个 id，否则通知栏会堆一列同名条目
+        assertEquals(
+            NotificationPolicy.titleNotificationId(42L, 1_700_000_000L),
+            NotificationPolicy.titleNotificationId(42L, 1_700_000_000L)
+        )
+        // 换场次必须换 id，否则第二次变更只改文字不响
+        assertNotEquals(
+            NotificationPolicy.titleNotificationId(42L, 1_700_000_000L),
+            NotificationPolicy.titleNotificationId(42L, 1_700_000_120L)
+        )
+    }
 }

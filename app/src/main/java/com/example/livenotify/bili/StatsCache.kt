@@ -60,6 +60,7 @@ object StatsCache {
                 put("sign", ch.sign)
                 put("fansCount", ch.fansCount)
                 put("followCount", ch.followCount)
+                put("guardsCount", ch.guardsCount)
                 put("totalDanmaku", ch.totalDanmaku)
                 put("totalIncome", ch.totalIncome)
                 put("liveCount", ch.liveCount)
@@ -145,6 +146,7 @@ object StatsCache {
                 sign = ch.str("sign"),
                 fansCount = ch.int("fansCount"),
                 followCount = ch.int("followCount"),
+                guardsCount = ch.int("guardsCount"),
                 totalDanmaku = ch.long("totalDanmaku"),
                 totalIncome = ch.dbl("totalIncome"),
                 liveCount = ch.long("liveCount"),
