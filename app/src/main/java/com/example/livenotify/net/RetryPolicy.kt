@@ -30,6 +30,7 @@ internal object RetryPolicy {
     fun shouldRetryHttpCode(code: Int): Boolean = code == 429 || code in 500..599
 
     fun shouldRetryThrowable(t: Throwable): Boolean = when (t) {
+        is Http.BodyTooLargeException -> false
         is SocketTimeoutException -> true
         is IOException -> true
         else -> false

@@ -107,7 +107,11 @@ object UpdateApi {
 
     /** 兜底：只看 Releases 页的重定向目标拿 tag，更新说明再去 Atom 源补一次 */
     private suspend fun fromHtml(): ReleaseInfo? {
-        val finalUrl = Http.finalUrl("$RELEASES_PAGE/latest", limiter) ?: return null
+        val finalUrl = try {
+            Http.finalUrl("$RELEASES_PAGE/latest", limiter)
+        } catch (t: Throwable) {
+            return null
+        }
         val tag = Regex("""/releases/tag/(v\d+\.\d+\.\d+)$""").find(finalUrl.trimEnd('/'))?.groupValues?.get(1)
             ?: return null
         val m = Regex("""^v(\d+)\.(\d+)\.(\d+)$""").matchEntire(tag) ?: return null

@@ -226,12 +226,17 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) {
             val today = StatsHistory.dayStart(System.currentTimeMillis())
             val points = runCatching {
-                val merged = StatsHistory.upsert(
-                    history.read(uid),
-                    StatsPoint(dayMs = today, follower = stats.fansCount, guards = stats.guardsCount)
-                )
-                history.write(uid, merged)
-                merged
+                val existing = history.read(uid)
+                // 粉丝数取不到时上层补 0 只是「未知」占位；绝不能把 0 写进当天曲线，
+                // 否则一次接口限流就在粉丝趋势图上砸出一个假跌到 0 的深坑。
+                if (stats.fansCount > 0) {
+                    val merged = StatsHistory.upsert(
+                        existing,
+                        StatsPoint(dayMs = today, follower = stats.fansCount, guards = stats.guardsCount)
+                    )
+                    history.write(uid, merged)
+                    merged
+                } else existing
             }.getOrElse {
                 // 写盘失败也要把已有历史展示出来
                 runCatching { history.read(uid) }.getOrDefault(emptyList())

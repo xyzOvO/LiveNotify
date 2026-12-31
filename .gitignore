@@ -27,6 +27,14 @@ keystore.properties
 keystore/
 *.jks
 *.keystore
+.jks.*
+.keystore.*
+.env
+.env.*
+*.pem
+*.p12
+*.pfx
+*.key
 
 # Python 工具链
 __pycache__/

@@ -126,6 +126,7 @@ import com.example.livenotify.data.StreamerEntity
 import com.example.livenotify.monitor.MonitorEngine
 import com.example.livenotify.monitor.NotificationHelper
 import com.example.livenotify.monitor.PollSchedule
+import com.example.livenotify.net.describeNetworkMessage
 import com.example.livenotify.platform.PlatformRegistry
 import com.example.livenotify.update.ReleaseNotes
 import com.example.livenotify.update.UpdateApi
@@ -1276,7 +1277,7 @@ private fun TimeLine(s: StreamerEntity, now: Long) {
     Column {
         when {
             s.missing -> Text(
-                "⚠ ${s.lastError ?: "主播或直播间不存在"}",
+                "⚠ ${s.lastError?.let(::describeNetworkMessage) ?: "主播或直播间不存在"}",
                 style = MaterialTheme.typography.labelSmall,
                 color = StatusColors.warning(),
                 // 接口报错文案长度不可控，不限行会把整张卡片撑高
@@ -1285,7 +1286,7 @@ private fun TimeLine(s: StreamerEntity, now: Long) {
             )
 
             s.errorCount >= 3 -> Text(
-                "⚠ ${s.lastError ?: "检测异常"}（连续 ${s.errorCount} 次）",
+                "⚠ ${s.lastError?.let(::describeNetworkMessage) ?: "检测异常"}（连续 ${s.errorCount} 次）",
                 style = MaterialTheme.typography.labelSmall,
                 color = StatusColors.warning(),
                 maxLines = 1,
@@ -1344,7 +1345,7 @@ private fun TimeLine(s: StreamerEntity, now: Long) {
         if (!s.missing && s.errorCount in 1..2) {
             Spacer(Modifier.height(2.dp))
             Text(
-                "上次检测失败 ${s.errorCount} 次 · ${s.lastError ?: "网络异常"}",
+                "上次检测失败 ${s.errorCount} 次 · ${s.lastError?.let(::describeNetworkMessage) ?: "网络异常"}",
                 style = MaterialTheme.typography.labelSmall,
                 color = cs.error.copy(alpha = 0.7f)
             )

@@ -139,6 +139,7 @@ class StatsCacheTest {
         assertFalse(StatsCache.isStale(now - StatsCache.STALE_AFTER_MS, now))
         assertTrue(StatsCache.isStale(now - StatsCache.STALE_AFTER_MS - 1L, now))
         assertTrue("没有时间戳也应当作旧数据", StatsCache.isStale(0L, now))
+        assertTrue("时间回拨后的缓存不能当成新鲜", StatsCache.isStale(now + 60_000L, now))
     }
 
     @Test
@@ -176,5 +177,27 @@ class StatsCacheTest {
             ?.listFiles()
             ?.count { it.name.startsWith("analysis-") && it.name.endsWith(".json") }
         assertEquals(3, left)
+    }
+
+    @Test
+    fun `淘汰按savedAt而非文件修改时间`() {
+        val store = StatsCacheStore(tmp.root)
+        val dir = java.io.File(tmp.root, "stats-cache")
+        assertTrue("缓存目录不存在", dir.isDirectory || dir.mkdirs())
+        val oldHot = java.io.File(dir, "channel-42.json")
+        val newCold = java.io.File(dir, "channel-43.json")
+        oldHot.parentFile?.mkdirs()
+        // 常看主播 savedAt 新，但文件 mtime 旧；冷门主播相反
+        oldHot.writeText(StatsCache.encodeChannel(
+            StatsCache.ChannelEntry(2_000L, sampleChannel(1L), emptyList(), null)
+        ))
+        newCold.writeText(StatsCache.encodeChannel(
+            StatsCache.ChannelEntry(1_000L, sampleChannel(2L), emptyList(), null)
+        ))
+        oldHot.setLastModified(1_000_000L)
+        newCold.setLastModified(2_000_000L)
+        store.prune(keepChannels = 1, keepAnalyses = 10)
+        assertTrue("应保留 savedAt 更新的 channel-42.json", oldHot.isFile)
+        assertFalse("应淘汰 savedAt 更旧的 channel-43.json", newCold.isFile)
     }
 }

@@ -26,6 +26,8 @@ import com.example.livenotify.platform.DouyinPlatform
 import com.example.livenotify.platform.LiveState
 import com.example.livenotify.platform.Outcome
 import com.example.livenotify.platform.PlatformRegistry
+import com.example.livenotify.net.describeNetworkError
+import com.example.livenotify.net.describeNetworkMessage
 import com.example.livenotify.update.ApkDownloader
 import com.example.livenotify.update.ApkInstaller
 import com.example.livenotify.update.ReleaseInfo
@@ -295,7 +297,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val data = try {
             BackupFormat.decode(text)
         } catch (t: Throwable) {
-            return ImportReport(0, 0, listOf(t.message ?: "备份文件无法解析"))
+            return ImportReport(0, 0, listOf(t.message?.let(::describeNetworkMessage) ?: "备份文件无法解析"))
         }
         var added = 0
         var skipped = 0
@@ -366,7 +368,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return ImportReport(
                 added = 0,
                 skipped = skipped,
-                failed = failed + "恢复分组与白名单设置失败：${t.message ?: "未知错误"}（未新增任何主播）",
+                failed = failed + "恢复分组与白名单设置失败：${t.message?.let(::describeNetworkMessage) ?: "未知错误"}（未新增任何主播）",
                 rolledBack = true
             )
         }
@@ -618,7 +620,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            _toast.value = "检测失败：${t.message ?: "未知错误"}"
+            _toast.value = "检测失败：${describeNetworkError(t)}"
         } finally {
             _refreshing.value = false
             // 手动检测不走服务循环，这里顺手把常驻通知的时间戳刷掉

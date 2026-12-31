@@ -8,7 +8,7 @@
   <img src="docs/app-icon.png" width="96" alt="LiveNotify app icon" />
 </p>
 
-<h1 align="center">开播提醒 · LiveNotify</h1>
+<h1 align="center">LiveNotify · Stream Alerts</h1>
 
 <p align="center">
   <b>One notification, straight to the live room, the moment a streamer you follow goes live.</b><br />
@@ -38,7 +38,7 @@
   <a href="#license">📄 License</a>
 </p>
 
-<!-- 居中 + 自适应：GitHub 的 markdown-body 对 img 应用 max-width:100%，窄屏自动缩小，不需要内联 style -->
+<!-- Centered + responsive: GitHub's markdown-body applies max-width:100% to img, so narrow screens shrink automatically without inline styles -->
 <p align="center">
   <img src="docs/screenshot-main-search.png" width="420" alt="Home screen with search expanded: sticky search field, platform filter chips, and four streamer cards from Bilibili / Douyin / Douyu / Huya" />
 </p>
@@ -161,14 +161,14 @@ The cover screenshot reads top-to-bottom as follows. **One streamer per platform
 | 5 | Streamer cards × 4 | See the table below |
 | 6 | Bottom-right **+** | Add a streamer; hidden while search is open so the keyboard does not cover the results |
 
-> The cover was re-shot on 2026-11-07 (updated again after v1.0.12) with **search expanded**: one streamer per platform, the same names and room IDs, and the search placeholder now matches the current build. At the time of the shot **七海Nana7mi was live** — her card has a soft red highlight and shows "Live for…" — while the other three were offline. The Douyin card shows the `web_rid` returned by the platform (its stable room identifier) — the Douyin number `629458933` in the example link points to the same streamer.
+> The cover was re-shot on 2026-11-07 (updated again after v1.0.12) with **search expanded**: one example streamer per platform, the same names and room IDs, and the search placeholder now matches the current build. At the time of the shot the Bilibili example streamer was live — that card has a soft red highlight and shows "Live for…" — while the other three were offline. The Douyin card shows the `web_rid` returned by the platform (its stable room identifier) — the short ID in the example link points to the same streamer.
 
 | Platform | Streamer | Room ID (example link) | When the cover was shot |
 |---|---|---|---|
-| **Bilibili** | 七海Nana7mi | `21452505` | 🔴 Live |
-| **Douyin** | 女流66 | `629458933` | ⚪ Offline |
-| **Douyu** | 寅子 | `71415` | ⚪ Offline |
-| **Huya** | 骚男 | `520520` | ⚪ Offline |
+| **Bilibili** | Example streamer A | `21452505` | 🔴 Live |
+| **Douyin** | Example streamer B | `629458933` | ⚪ Offline |
+| **Douyu** | Example streamer C | `71415` | ⚪ Offline |
+| **Huya** | Example streamer D | `520520` | ⚪ Offline |
 
 Every card shows the avatar (with a platform badge in the bottom-right corner), nickname, platform and room ID, stream title (the previous stream's title while offline), live-time line and a state badge. While live, the whole card gets a soft red highlight and shows "Live for N h N m"; when offline it shows "Last live…" or "No live history yet".
 
@@ -298,9 +298,10 @@ Its presence switches local builds to the release key. To give CI the same key, 
 | `KEYSTORE_PASSWORD` | `storePassword` |
 | `KEY_ALIAS` | `livenotify` |
 | `KEY_PASSWORD` | `keyPassword` |
+| `EXTRA_LINES` | **Required for releases**: private greeting entries injected into `EasterEggs.kt` (at least 15 `Entry(...)` lines); a Secret overwrites rather than appends, so update the whole value whenever entries change |
 
 > [!IMPORTANT]
-> **Release builds must never downgrade the signing key.** Local debug builds are unaffected, but the tag-triggered release workflow **requires all four secrets** and fails outright if any is missing — no publishable APK is produced. It then compares the APK's SHA-256 signing fingerprint byte for byte, and checks that `versionName` / `versionCode` match the tag and exceed the previous version, so consecutive releases always install over one another. Rotating the key means every existing user loses in-place upgrades; update the fingerprint in the workflow and announce it in the release notes.
+> **Release builds must never downgrade the signing key or silently drop greetings.** Local debug builds are unaffected, but the tag-triggered release workflow **requires all four signing secrets** and checks that `EXTRA_LINES` injects at least 15 `Entry(` lines; it fails outright if any is missing — no publishable APK is produced (skipping injection when the Secret is absent applies only to local / PR builds). It then compares the APK's SHA-256 signing fingerprint byte for byte, and checks that `versionName` / `versionCode` match the tag and exceed the previous version, so consecutive releases always install over one another. Rotating the key means every existing user loses in-place upgrades; update the fingerprint in the workflow and announce it in the release notes.
 
 ---
 
@@ -328,6 +329,9 @@ An update must share the installed build's signing key to install over it. If yo
 
 **Q: Why is the changelog sometimes empty?**
 Release notes come from the GitHub API first. When `api.github.com` returns 403 (shared egress IPs, rate limits), the app falls back to the Releases page: notes are recovered from `releases.atom`, while the version and APK URL come from the `/releases/latest` 302 redirect. If both fail it shows "No release notes" — downloading and installing still work.
+
+**Q: Why can't an early debug build upgrade in place?**
+Early CI runs uploaded debug-signed artifacts; current CI artifacts are produced with the same signing setup as release builds, and only release-signed builds can install over one another. If you are on an old debug build, export a backup in Settings, uninstall, install the release-signed build, then import the backup.
 
 **Q: Will it nag me after I choose "Later"?**
 No. That version is remembered and skipped by the automatic check; only a newer version prompts again. A manual "Check for updates" still shows it whenever you change your mind.
@@ -499,11 +503,11 @@ Live alerts are already guarded three ways: state transition, consecutive confir
 | **Release signing check** | ✅ CI compares the SHA-256 fingerprint byte for byte, verifies `versionName` / `versionCode` against the tag, and ships a SHA-256 checksum for the APK |
 | **Long-running device check (v1.1.3)** | ✅ Service recovers after process death, foreground service survives Doze with screen off, boots on BOOT_COMPLETED; `err=0 pending=0` throughout |
 | **Douyin in-app cookie capture (v1.1.4)** | ✅ On device: in-app sign-in & capture flow works; first screen goes straight to the login page; cookie stored encrypted, excluded from backups |
-| **Home-screen widget (v1.1.5)** | ✅ On device: dark "live marquee" version renders correctly (`3/11 live` + streamer avatars/nicknames/titles), resizes horizontally & vertically, tapping an avatar opens the room; both the cold-start blank issue and the RemoteViews inflate issue were fixed and re-verified |
-| **Widget enhancements (v1.1.6)** | ✅ On device: a single scrollable list shows every live streamer and scrolls to reveal them all; widget size only affects visible rows, not the item count, and there is no overflow hint; on MIUI, where one-tap pinning is falsely reported as supported, a manual three-step guide appears after 2 seconds (`dumpsys appwidget` confirms no instance was created); light / dark theme switches apply instantly; the "normal" status dot and label are both green while the other five states keep their own colours |
 | **Widget avatar cache (v1.1.8)** | ✅ Fixed a cache unit mismatch: capacity and `sizeOf` now both use bytes, so the 2.25 MB budget holds ~64 avatars (previously KB units capped it at ~1.7, causing repeated re-downloads); avatar downloads gained four guards — HTTP status, Content-Length, actual read limit and decode dimensions; 4 pure-function unit tests lock these boundaries. On-device cache reuse was not verified in this version |
 | **Stability and boundary hardening (v1.1.9)** | ✅ Network-recovery wake now judges against the "last attempt time", so offline idle loops no longer spin; a streamer is closed into history — with end time, last-end stamp and notification dismissal — only when the platform explicitly says "not found", and a bare 404 keeps state instead of misfiring; backup import now wraps streamers and groups in one transaction with cancellation rollback, plus 2 MB / count / depth caps against OOM; widgets clear cache when all instances are removed and pre-fetch avatars in a bounded background pool (max 4); stats requests are cancellable with a 16 MB response cap and MsgPack depth limit 64; the UID dialog loads once; CI permissions are scoped to the release job. **390 unit tests pass**, lint 0 errors, verified on device |
 | **Huya alert clear / cookie save (v1.1.5)** | ✅ Huya alerts are now cleared on confirmed offline even when the stream-start time is zero; cookie encryption failures are reported honestly with the old value preserved; regression tests lock down both edges |
+| **Home-screen widget (v1.1.5)** | ✅ On device: dark "live marquee" version renders correctly (`3/11 live` + streamer avatars/nicknames/titles), resizes horizontally & vertically, tapping an avatar opens the room; both the cold-start blank issue and the RemoteViews inflate issue were fixed and re-verified |
+| **Widget enhancements (v1.1.6)** | ✅ On device: a single scrollable list shows every live streamer and scrolls to reveal them all; widget size only affects visible rows, not the item count, and there is no overflow hint; on MIUI, where one-tap pinning is falsely reported as supported, a manual three-step guide appears after 2 seconds (`dumpsys appwidget` confirms no instance was created); light / dark theme switches apply instantly; the "normal" status dot and label are both green while the other five states keep their own colours |
 
 ---
 
@@ -553,7 +557,7 @@ Things worth stating plainly:
 
 ## 📄 License
 
-[MIT](LICENSE) © 2026 gjkt
+[MIT](LICENSE) © 2026 LiveNotify contributors
 
 ---
 

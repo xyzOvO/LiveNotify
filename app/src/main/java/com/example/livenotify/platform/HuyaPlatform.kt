@@ -2,6 +2,8 @@ package com.example.livenotify.platform
 
 import com.example.livenotify.net.Http
 import com.example.livenotify.net.RateLimiter
+import com.example.livenotify.net.describeNetworkError
+import com.example.livenotify.net.describeNetworkMessage
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
@@ -45,7 +47,7 @@ object HuyaPlatform : LivePlatform {
             ?.groupValues?.get(1)?.let { return it }
 
         // 拼音/自定义房间号：跟随跳转后取真实房间号
-        val finalUrl = Http.finalUrl(s, limiter) ?: return null
+        val finalUrl = Http.finalUrl(s, limiter)
         Regex("""huya\.com/(?:room/)?(\d{1,10})(?:[/?#]|$)""").find(finalUrl)
             ?.groupValues?.get(1)?.let { return it }
 
@@ -84,7 +86,7 @@ object HuyaPlatform : LivePlatform {
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            return Outcome.Failed(rid, t.message ?: "网络异常", retryable = true)
+            return Outcome.Failed(rid, describeNetworkError(t), retryable = true)
         }
 
         val root = try {
@@ -95,7 +97,8 @@ object HuyaPlatform : LivePlatform {
 
         val status = root.optInt("status", -1)
         if (status != 200) {
-            val msg = root.optString("message", "接口异常")
+            val raw = root.optString("message", "")
+            val msg = raw.takeIf { it.isNotBlank() }?.let(::describeNetworkMessage) ?: "接口异常"
             return if (status == 422) Outcome.Missing(rid, msg)
             else Outcome.Failed(rid, "虎牙接口 $status：$msg", retryable = true)
         }

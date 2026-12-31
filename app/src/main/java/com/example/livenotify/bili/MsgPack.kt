@@ -76,7 +76,14 @@ object MsgPack {
             return v
         }
 
-        private fun i64(): Long = u64()
+        /** int64 是有符号补码；复用无符号 u64() 会把负数读成正 Long。 */
+        private fun i64(): Long {
+            need(8)
+            var v = 0L
+            for (i in 0 until 8) v = (v shl 8) or (b[pos + i].toLong() and 0xFF)
+            pos += 8
+            return v
+        }
 
         private fun str(len: Int): String {
             need(len)

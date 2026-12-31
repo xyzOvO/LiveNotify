@@ -1,6 +1,7 @@
 package com.example.livenotify
 
 import com.example.livenotify.net.RetryPolicy
+import com.example.livenotify.net.Http
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,6 +33,7 @@ class RetryPolicyTest {
         assertTrue(RetryPolicy.shouldRetryThrowable(SocketTimeoutException()))
         assertTrue(RetryPolicy.shouldRetryThrowable(UnknownHostException()))
         assertFalse(RetryPolicy.shouldRetryThrowable(IllegalStateException("解析失败")))
+        assertFalse(RetryPolicy.shouldRetryThrowable(Http.BodyTooLargeException(2L * 1024 * 1024, "https://example.invalid")))
     }
 
     @Test

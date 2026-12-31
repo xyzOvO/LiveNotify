@@ -77,6 +77,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.livenotify.data.Settings
+import com.example.livenotify.net.describeNetworkMessage
 import com.example.livenotify.monitor.NetSnapshot
 import com.example.livenotify.monitor.NetworkKind
 import com.example.livenotify.monitor.NetworkState
@@ -1043,7 +1044,7 @@ private fun BackupBlock(vm: MainViewModel, context: Context) {
                 }
             }
             busy = false
-            message = if (result.isSuccess) "已导出关注列表" else "导出失败：${result.exceptionOrNull()?.message}"
+            message = if (result.isSuccess) "已导出关注列表" else "导出失败：${result.exceptionOrNull()?.message?.let(::describeNetworkMessage) ?: "未知错误"}"
         }
     }
 
@@ -1062,12 +1063,12 @@ private fun BackupBlock(vm: MainViewModel, context: Context) {
             busy = false
             val text = read.getOrNull()
             if (read.isFailure || text.isNullOrBlank()) {
-                message = "读取失败：${read.exceptionOrNull()?.message ?: "文件内容为空"}"
+                message = "读取失败：${read.exceptionOrNull()?.message?.let(::describeNetworkMessage) ?: "文件内容为空"}"
                 return@launch
             }
             val parsed = runCatching { BackupFormat.decode(text) }
             if (parsed.isFailure) {
-                message = parsed.exceptionOrNull()?.message ?: "备份文件无法解析"
+                message = parsed.exceptionOrNull()?.message?.let(::describeNetworkMessage) ?: "备份文件无法解析"
                 return@launch
             }
             // 只展示，不落库；用户在下面的对话框里决定

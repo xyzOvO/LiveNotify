@@ -2,9 +2,11 @@ package com.example.livenotify.platform
 
 import com.example.livenotify.net.Http
 import com.example.livenotify.net.RateLimiter
+import com.example.livenotify.net.describeNetworkError
+import com.example.livenotify.net.describeNetworkMessage
 import kotlinx.coroutines.CancellationException
+import org.json.JSONException
 import org.json.JSONObject
-import java.io.IOException
 
 /**
  * B 站：使用官方公开直播接口，免登录、无需 Cookie。
@@ -46,11 +48,9 @@ object BilibiliPlatform : LivePlatform {
     override suspend fun resolve(raw: String): String? {
         var target = raw.trim()
         if (target.startsWith("http", true)) {
-            if (target.contains("b23.tv", true)) {
-                // finalUrl 只在网络 / 跳转失败时返回 null：这属于「网络不通」，
-                // 不能当成「链接里没有主播」——否则用户断网时会被叫去检查输入。
-                target = Http.finalUrl(target, limiter) ?: throw IOException("b23.tv 短链跳转失败")
-            }
+            // finalUrl 网络失败会抛 IOException，由 MainViewModel 统一映射成 NETWORK；
+            // 不能把断网误报成「号码或链接里没找到主播」。
+            if (target.contains("b23.tv", true)) target = Http.finalUrl(target, limiter)
             Regex("""space\.bilibili\.com/(\d+)""").find(target)
                 ?.groupValues?.get(1)?.let { return it }
             Regex("""live\.bilibili\.com/(?:blanc/)?(\d+)""").find(target)
@@ -96,7 +96,8 @@ object BilibiliPlatform : LivePlatform {
                 val root = JSONObject(Http.getJson(url, limiter))
                 val code = root.optInt("code", -1)
                 if (code != 0) {
-                    val msg = root.optString("message").ifBlank { root.optString("msg", "接口异常") }
+                    val raw = root.optString("message").ifBlank { root.optString("msg", "") }
+                    val msg = raw.takeIf { it.isNotBlank() }?.let(::describeNetworkMessage) ?: "接口异常"
                     // -412 请求被拦截(限流)、-509 请求过于频繁 → 可重试；其余视为接口变更
                     val retryable = code == -412 || code == -509
                     chunk.forEach { out.add(Outcome.Failed(it, "B站接口 $code：$msg", retryable)) }
@@ -155,7 +156,8 @@ object BilibiliPlatform : LivePlatform {
                 // 停止监控时不能把取消当成「网络失败」继续跑完这一批
                 throw ce
             } catch (t: Throwable) {
-                chunk.forEach { out.add(Outcome.Failed(it, t.message ?: "网络异常", true)) }
+                val retryable = t !is JSONException
+                chunk.forEach { out.add(Outcome.Failed(it, describeNetworkError(t), retryable)) }
             }
         }
         return out

@@ -2,6 +2,7 @@ package com.example.livenotify.platform
 
 import com.example.livenotify.net.Http
 import com.example.livenotify.net.RateLimiter
+import com.example.livenotify.net.describeNetworkError
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -51,7 +52,7 @@ object DouyuPlatform : LivePlatform {
             ?.groupValues?.get(1)?.let { return it }
 
         // 拼音房间号（如 douyu.com/yyf）：取跳转后的真实地址再解析
-        val finalUrl = Http.finalUrl(s, limiter) ?: return null
+        val finalUrl = Http.finalUrl(s, limiter)
         Regex("""douyu\.com/(\d{1,10})(?:[/?#]|$)""").find(finalUrl)
             ?.groupValues?.get(1)?.let { return it }
 
@@ -89,7 +90,7 @@ object DouyuPlatform : LivePlatform {
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            return Outcome.Failed(rid, t.message ?: "网络异常", retryable = true)
+            return Outcome.Failed(rid, describeNetworkError(t), retryable = true)
         }
 
         val root = try {

@@ -41,7 +41,7 @@ object StatsCache {
     )
 
     fun isStale(savedAt: Long, now: Long): Boolean =
-        savedAt <= 0L || now - savedAt > STALE_AFTER_MS
+        savedAt <= 0L || savedAt > now || now - savedAt > STALE_AFTER_MS
 
     // ── 主播数据 ────────────────────────────────────────────────────────
 
@@ -393,11 +393,18 @@ class StatsCacheStore(dir: File) {
     private fun write(target: File, text: String) {
         runCatching {
             if (!root.isDirectory && !root.mkdirs()) return
-            val tmp = File(root, target.name + ".tmp")
+            // 每次写用唯一临时文件，避免同文件两处并发写互相覆盖/读半截
+            val tmp = File(root, "${target.name}.${System.nanoTime()}.tmp")
             tmp.writeText(text)
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                // 个别 ROM 上 rename 会失败，退回直接覆盖
+            // POSIX rename 可原子替换；个别 ROM 需先删目标，都失败才退回直写
+            var ok = tmp.renameTo(target)
+            if (!ok) {
+                if (target.exists()) target.delete()
+                ok = tmp.renameTo(target)
+            }
+            if (ok) {
+                tmp.delete()
+            } else {
                 target.writeText(text)
                 tmp.delete()
             }
@@ -405,18 +412,26 @@ class StatsCacheStore(dir: File) {
     }
 
     /**
-     * 缓存是「顺手用」的，不能无限长大。只保留最近各 N 个文件，
-     * 其余按修改时间淘汰——用户常看的主播就那么几个，更早的重新拉一次也不贵。
+     * 缓存是「顺手用」的，不能无限长大。按 JSON 里的 savedAt 淘汰（命中缓存不改写文件，
+     * 按 mtime 会把常看主播优先删掉），只保留最近各 N 个。
      */
     fun prune(keepChannels: Int = 20, keepAnalyses: Int = 10) {
         runCatching {
             val files = root.listFiles() ?: return
+            fun savedAtOf(f: File): Long {
+                val text = runCatching { f.readText() }.getOrNull() ?: return f.lastModified()
+                val i = text.indexOf("\"savedAt\":")
+                if (i < 0) return f.lastModified()
+                val start = i + "\"savedAt\":".length
+                val end = (start until text.length).firstOrNull { !text[it].isDigit() } ?: text.length
+                return text.substring(start, end).toLongOrNull() ?: f.lastModified()
+            }
             files.filter { it.name.startsWith("channel-") && it.name.endsWith(".json") }
-                .sortedByDescending { it.lastModified() }
+                .sortedByDescending(::savedAtOf)
                 .drop(keepChannels)
                 .forEach { it.delete() }
             files.filter { it.name.startsWith("analysis-") && it.name.endsWith(".json") }
-                .sortedByDescending { it.lastModified() }
+                .sortedByDescending(::savedAtOf)
                 .drop(keepAnalyses)
                 .forEach { it.delete() }
         }

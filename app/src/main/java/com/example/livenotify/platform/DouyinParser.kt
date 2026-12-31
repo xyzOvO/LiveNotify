@@ -94,18 +94,25 @@ object DouyinParser {
         }
     }
 
-    /** 主播短号：同样要锚定 "owner":{ 再取 shortId，避免取到访客对象的占位值 */
+    /** 主播短号：优先锚定 "owner":{ 再取 shortId；owner 段缺字段时兜底取页面首个非零 shortId */
     private fun findOwnerShortId(text: String): String {
         var from = 0
+        var fallback: String? = null
         while (true) {
             val idx = text.indexOf("\"owner\":{", from)
-            if (idx < 0) return ""
+            if (idx < 0) break
             from = idx + 1
             val w = text.substring(idx, (idx + 4000).coerceAtMost(text.length))
-            // 真实页面里 shortId 是不带引号的数字，必须用 findLong
-            val short = findLong(w, "shortId")
+            val short = findLong(w, "shortId") ?: findString(w, "shortId")?.toLongOrNull()
             if (short != null && short > 0L) return short.toString()
         }
+        // 某些落地页的 owner 段只有 id/nickname，短号出现在前面的 user 段；
+        // 取第一个非零 shortId 比彻底丢掉稳定短号更稳（复查链路不会整条失效）
+        if (fallback == null) {
+            val m = Regex("\"shortId\"\\s*:\\s*\"?(\\d+)\"?").find(text)
+            fallback = m?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0L }?.toString()
+        }
+        return fallback.orEmpty()
     }
 
     private fun diagnose(html: String, fallbackRid: String): Parsed? {

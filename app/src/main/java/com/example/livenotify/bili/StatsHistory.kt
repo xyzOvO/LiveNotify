@@ -3,6 +3,7 @@ package com.example.livenotify.bili
 import com.example.livenotify.util.JsonWriter
 import com.example.livenotify.util.MiniJson
 import java.io.File
+import java.util.UUID
 import java.util.Calendar
 
 /**
@@ -131,8 +132,16 @@ internal object StatsHistory {
     fun recent(points: List<StatsPoint>, days: Int): List<StatsPoint> {
         if (days <= 0) return emptyList()
         val today = dayStart(System.currentTimeMillis())
-        val from = today - (days - 1).toLong() * DAY_MS
-        val to = today + DAY_MS - 1
+        // dayStart 用本地时区 Calendar，夏令时相邻两天可能是 23/25 小时；
+        // 窗口下界必须同样按 Calendar 回退天数，不能用固定 86400000 乘算。
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = today
+        cal.add(Calendar.DAY_OF_YEAR, -(days - 1))
+        val from = cal.timeInMillis
+        cal.timeInMillis = today
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        cal.add(Calendar.MILLISECOND, -1)
+        val to = cal.timeInMillis
         return points.filter { it.dayMs in from..to }.sortedBy { it.dayMs }
     }
 }
@@ -158,7 +167,21 @@ internal class StatsHistoryStore(private val dir: File) {
     fun write(mid: Long, points: List<StatsPoint>) {
         runCatching {
             if (!dir.isDirectory && !dir.mkdirs()) return
-            fileFor(mid).writeText(StatsHistory.encode(points))
+            // 唯一临时文件 + rename：进程被杀或并发写都不会留下半截 JSON
+            val target = fileFor(mid)
+            val tmp = File(dir, "${target.name}.${UUID.randomUUID()}.tmp")
+            tmp.writeText(StatsHistory.encode(points))
+            var ok = tmp.renameTo(target)
+            if (!ok) {
+                if (target.exists()) target.delete()
+                ok = tmp.renameTo(target)
+            }
+            if (ok) {
+                tmp.delete()
+            } else {
+                target.writeText(StatsHistory.encode(points))
+                tmp.delete()
+            }
         }
     }
 }

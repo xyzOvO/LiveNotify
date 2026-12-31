@@ -85,7 +85,11 @@ object Http {
     }
 
     /** 带状态码的 HTTP 错误，供重试判据区分 4xx（不重试）与 5xx/429（重试） */
-    private class HttpStatusException(val code: Int) : IOException("HTTP $code")
+    class HttpStatusException(val code: Int) : IOException("HTTP $code")
+
+    /** 响应体超过 [MAX_BODY_BYTES] 上限：换 URL / 换 UA 重试也无济于事，不进入重试。 */
+    class BodyTooLargeException(val limitBytes: Long, val url: String) :
+        IOException("响应超过 ${limitBytes / 1024}KB @ $url")
 
     /**
      * 同步执行（调用方已在 IO 线程）。返回 body 字符串，失败抛 IOException。
@@ -124,7 +128,7 @@ object Http {
                             if (read <= 0L) break
                             total += read
                         }
-                        if (total > MAX_BODY_BYTES) throw IOException("响应超过 ${MAX_BODY_BYTES / 1024}KB @ $url")
+                        if (total > MAX_BODY_BYTES) throw BodyTooLargeException(MAX_BODY_BYTES, url)
                         buf.readString(UTF_8)
                     }
                 }
@@ -133,6 +137,7 @@ object Http {
             } catch (t: Throwable) {
                 val retryable = when (t) {
                     is HttpStatusException -> RetryPolicy.shouldRetryHttpCode(t.code)
+                    is BodyTooLargeException -> false
                     else -> RetryPolicy.shouldRetryThrowable(t)
                 }
                 if (!retryable || attempt >= RetryPolicy.MAX_ATTEMPTS - 1) throw t
@@ -146,7 +151,7 @@ object Http {
     }
 
     /** 跟随重定向拿到最终 URL，用于解析 v.douyin.com / b23.tv 短链 */
-    suspend fun finalUrl(url: String, limiter: RateLimiter? = null, ua: String = UA_PC): String? =
+    suspend fun finalUrl(url: String, limiter: RateLimiter? = null, ua: String = UA_PC): String =
         withContext(Dispatchers.IO) {
             limiter?.pass()
             val req = Request.Builder().url(url).header("User-Agent", ua).build()
@@ -156,7 +161,7 @@ object Http {
                 throw ce
             } catch (t: Throwable) {
                 Log.w(TAG, "resolve redirect failed: ${t.message}")
-                null
+                throw IOException(describeNetworkError(t), t)
             }
         }
 

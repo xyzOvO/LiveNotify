@@ -1,8 +1,10 @@
 package com.example.livenotify.platform
 
 import com.example.livenotify.net.Http
+import com.example.livenotify.net.describeNetworkError
 import com.example.livenotify.net.RateLimiter
 import kotlinx.coroutines.CancellationException
+import java.io.IOException
 
 /**
  * 抖音：官方开放平台未提供个人可用的「直播间状态」查询接口
@@ -66,9 +68,7 @@ object DouyinPlatform : LivePlatform {
         if (target.startsWith("http", true)) {
             // 短链（v.douyin.com/xxxx）与任何抖音域名都先跟随跳转到真实地址；
             // 分享文案里的 v.douyin.com 会跳到 webcast.amemv.com/.../reflow/<房间号>
-            if (!isResolvedHost(target)) {
-                target = Http.finalUrl(target, limiter) ?: target
-            }
+            if (!isResolvedHost(target)) target = Http.finalUrl(target, limiter)
             extractRoomId(target)?.let { return normalize(it) }
             Regex("""douyin\.com/user/([A-Za-z0-9_\-]+)""").find(target)
                 ?.groupValues?.get(1)?.let { return roomIdFromUserPage(it) }
@@ -99,7 +99,6 @@ object DouyinPlatform : LivePlatform {
     private suspend fun toWebRid(id: String): String? {
         if (id.length >= WEB_RID_MIN_LEN) return null
         val final = Http.finalUrl("https://live.douyin.com/$id", limiter, Http.UA_MOBILE)
-            ?: return null
         val rid = extractRoomId(final) ?: return null
         return if (rid.length >= WEB_RID_MIN_LEN) rid else null
     }
@@ -135,12 +134,28 @@ object DouyinPlatform : LivePlatform {
     }
 
     private suspend fun fetchOne(rid: String, ck: String?): Outcome {
-        var parsed = loadReflow(rid, ck)
+        var parsed: DouyinParser.Parsed? = null
+        var networkError: String? = null
+        try {
+            parsed = loadReflow(rid, ck)
+        } catch (t: Throwable) {
+            // 网络异常一律可重试：DNS / 超时 / 连接重置必须走 FailureBackoff 的短步长，
+            // 不能靠全局 DouyinParser.lastReason 猜——那是上次解析留下的文案，会串台。
+            networkError = describeNetworkError(t)
+        }
 
         // 库里存的是抖音号（早期版本写入的旧数据）：先换成 web_rid 再取一次
-        if (parsed == null && rid.length < WEB_RID_MIN_LEN) {
-            val real = toWebRid(rid)
-            if (real != null && real != rid) parsed = loadReflow(real, ck)
+        if (parsed == null && networkError == null && rid.length < WEB_RID_MIN_LEN) {
+            try {
+                val real = toWebRid(rid)
+                if (real != null && real != rid) parsed = loadReflow(real, ck)
+            } catch (t: Throwable) {
+                networkError = describeNetworkError(t)
+            }
+        }
+
+        if (parsed == null && networkError != null) {
+            return Outcome.Failed(rid, networkError, true)
         }
 
         if (parsed == null) {
@@ -148,38 +163,47 @@ object DouyinPlatform : LivePlatform {
             return if (msg.contains("风控")) Outcome.Failed(rid, msg, true)
             else Outcome.Failed(rid, msg, false)
         }
+        val current = parsed ?: return Outcome.Failed(rid, "抖音直播间解析失败", true)
 
         // 抖音会给旧 web_rid 返回滞后的 status=4 快照，明明在播却判成未开播。
         // 短号稳定不变，用它做一次 302 拿当前 web_rid 复查；拿到不同 rid 且确实在播才改判，
         // 否则保持原样——「宁可漏报也不误报」，不因为复查失败就猜状态。
-        if (parsed.status == STATUS_OFF && parsed.ownerShortId.isNotBlank()) {
-            val freshRid = toWebRid(parsed.ownerShortId)
-            if (freshRid != null && freshRid != rid) {
-                val fresh = loadReflow(freshRid, ck)
-                if (fresh != null && !fresh.notFound && fresh.status == STATUS_LIVE) {
-                    parsed = fresh
+        if (current.status == STATUS_OFF && current.ownerShortId.isNotBlank()) {
+            try {
+                val freshRid = toWebRid(current.ownerShortId)
+                if (freshRid != null && freshRid != rid) {
+                    val fresh = loadReflow(freshRid, ck)
+                    if (fresh != null && !fresh.notFound && fresh.status == STATUS_LIVE) {
+                        // 复查页可能缺短号，保留原短号，避免通知链接退回 19 位 web_rid 壳页
+                        parsed = if (fresh.ownerShortId.isBlank()) {
+                            fresh.copy(ownerShortId = current.ownerShortId)
+                        } else fresh
+                    }
                 }
+            } catch (t: Throwable) {
+                // 复查是锦上添花：复查网络失败时保持原解析结果，不当成主查询失败
             }
         }
 
+        val result = parsed ?: return Outcome.Failed(rid, "抖音直播间解析失败", true)
         return when {
             // 纯 HTTP 404 只算「本次抓取失败（可重试）」：落地页只认移动端 UA，
             // PC UA / 临时故障也会 404，不能当「直播间注销」判 Missing。
-            parsed.http404 -> Outcome.Failed(rid, "抖音页面返回 404，可能需重试或换 Cookie", true)
-            parsed.notFound -> Outcome.Missing(rid, "直播间不存在或已注销")
-            parsed.status != STATUS_LIVE && parsed.status != STATUS_OFF ->
-                Outcome.Failed(rid, "抖音返回未知的直播间状态 ${parsed.status}", false)
+            result.http404 -> Outcome.Failed(rid, "抖音页面返回 404，可能需重试或换 Cookie", true)
+            result.notFound -> Outcome.Missing(rid, "直播间不存在或已注销")
+            result.status != STATUS_LIVE && result.status != STATUS_OFF ->
+                Outcome.Failed(rid, "抖音返回未知的直播间状态 ${result.status}", false)
             else -> Outcome.Ok(
                 rid,
                 Snapshot(
                     anchorId = rid,
-                    nickname = parsed.nickname.ifBlank { "抖音主播 $rid" },
-                    avatarUrl = parsed.avatar,
-                    title = parsed.title,
-                    state = if (parsed.status == STATUS_LIVE) LiveState.LIVE else LiveState.OFF,
-                    liveStartAt = parsed.createTime,
-                    roomUrl = roomUrlFor(parsed.ownerShortId, parsed.webRid),
-                    displayId = parsed.webRid.ifBlank { rid }
+                    nickname = result.nickname.ifBlank { "抖音主播 $rid" },
+                    avatarUrl = result.avatar,
+                    title = result.title,
+                    state = if (result.status == STATUS_LIVE) LiveState.LIVE else LiveState.OFF,
+                    liveStartAt = result.createTime,
+                    roomUrl = roomUrlFor(result.ownerShortId, result.webRid),
+                    displayId = result.webRid.ifBlank { rid }
                 )
             )
         }
@@ -196,12 +220,13 @@ object DouyinPlatform : LivePlatform {
             )
         } catch (ce: CancellationException) {
             throw ce
-        } catch (t: Throwable) {
-            val msg = t.message ?: ""
-            if (msg.contains("404")) {
+        } catch (he: Http.HttpStatusException) {
+            if (he.code == 404) {
                 return DouyinParser.Parsed(rid, "", "", STATUS_OFF, null, 0L, http404 = true)
             }
-            return null
+            throw he
+        } catch (t: Throwable) {
+            throw IOException("抖音落地页请求失败：${describeNetworkError(t)}", t)
         }
         return DouyinParser.parseReflow(html, rid)
     }

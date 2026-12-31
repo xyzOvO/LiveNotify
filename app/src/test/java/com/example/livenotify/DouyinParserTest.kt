@@ -93,4 +93,17 @@ class DouyinParserTest {
         // 明确不存在的房间不带 http404 信号，不会被上层当成「可重试失败」
         org.junit.Assert.assertFalse(p.http404)
     }
+
+    @Test fun `owner段缺shortId时兜底取页面首个非空shortId`() {
+        val html = """
+            <html><body><script>self.__rsc_f.push([1,"5:[{\"data\":{
+            \"user\":{\"id\":0,\"shortId\":111,\"nickname\":\"${DOLLAR}undefined\",\"status\":0},
+            \"room\":{\"id\":7701909481856634000,\"idStr\":\"7701909481856633636\",\"status\":2,
+            \"title\":\"测试标题\",\"createTime\":1793240555},
+            \"owner\":{\"id\":61608272917,\"nickname\":\"测试主播\"}
+            }}"])</script></body></html>
+        """.trimIndent()
+        val p = DouyinParser.parseReflow(html + " ".repeat(45_000), "7701909481856633636")
+        assertEquals("111", p!!.ownerShortId)
+    }
 }
